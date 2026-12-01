@@ -1,0 +1,7 @@
+# 忽略
+*.zip
+*.bak
+.DS_Store
+Thumbs.db
+WTF/
+SavedVariables/

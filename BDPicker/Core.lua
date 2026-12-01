@@ -1,0 +1,3856 @@
+
+
+local ADDON = "BDPicker"
+local P = {}
+BDPicker = P
+P.VERSION = "2.16.9"
+
+P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
+P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
+
+P.WILD = "任意"
+
+P.LINE_CN = {
+	d = "伤害", c = "冷却时间", t = "目标", a = "范围", u = "持续时间",
+	k = "暴击几率", m = "伤害", h = "治疗", b = "吸收",
+}
+
+P.SKILL_AFFIX_ORDER = {
+	"伤害", "暴击几率", "暴击伤害", "范围", "冷却时间", "吸收", "持续时间", "目标", "治疗",
+}
+
+P.ITEM_AFFIX_ORDER = {
+	"伤害", "暴击伤害", "暴击几率", "范围", "冷却时间", "吸收",
+	"治疗", "持续时间", "最大生命值", "移动速度", "护甲", "幸运",
+	"金币", "经验值", "拾取范围", "每秒生命值",
+}
+
+P.AFFIX_ORDER = P.SKILL_AFFIX_ORDER
+P.AFFIXES = { "不限", "伤害", "暴击几率", "暴击伤害", "范围", "冷却时间", "吸收" }
+
+P.AFFIX_LETTERS = {
+	["伤害"] = { "d", "m" },
+	["范围"] = { "a" },
+	["暴击几率"] = { "k" },
+	["暴击伤害"] = {},
+	["冷却时间"] = { "c" },
+	["吸收"] = { "b" },
+	["治疗"] = { "h" },
+	["持续时间"] = { "u" },
+	["目标"] = { "t" },
+}
+
+P.AFFIX_TEXT = {
+	["伤害"] = { "伤害" },
+	["暴击几率"] = { "暴击几率" },
+	["暴击伤害"] = { "暴击伤害" },
+	["范围"] = { "效果范围", "范围" },
+	["冷却时间"] = { "冷却" },
+	["吸收"] = { "吸收" },
+	["治疗"] = { "治疗" },
+	["持续时间"] = { "持续时间" },
+	["最大生命值"] = { "最大生命值", "生命值" },
+	["移动速度"] = { "移动速度" },
+	["护甲"] = { "护甲" },
+	["幸运"] = { "幸运" },
+	["金币"] = { "金币" },
+	["经验值"] = { "经验" },
+	["拾取范围"] = { "拾取范围" },
+	["每秒生命值"] = { "每秒生命值", "生命回复" },
+}
+
+P.RARITY_OPTIONS = {
+	{ label = "不限", v = -1 },
+	{ label = "普通", v = 0 },
+	{ label = "优秀", v = 1 },
+	{ label = "稀有", v = 2 },
+	{ label = "史诗", v = 3 },
+	{ label = "传说", v = 4 },
+}
+
+local function AffixDefaults(order, on)
+	local t = {}
+	for _, name in ipairs(order) do t[name] = on end
+	return t
+end
+
+local DEFAULTS = {
+	autoSpell = false,
+	autoItem = false,
+
+	autoReroll = false,
+	rerollUseGold = true,
+	rerollMax = 2,
+	autoSkip = false,
+	skipUseGold = true,
+	autoBanish = false,
+	chatOut = true,
+	panelFont = 11,
+	legendBase = {},
+	pickCount = {},
+	autoPickRetry = 2,
+	caps = {},
+	acc = {},
+	uiScale = 0,
+	delay = 0.4,
+	stepGap = 1,
+	minScore = 0,
+	rules = {},
+	weights = { d = 1.2, c = 1.0, t = 1.2, a = 0.6, u = 0.8, k = 1.2, m = 1.2, h = 0.4, b = 0.3 },
+	rarity = { [0] = 0, [1] = 15, [2] = 40, [3] = 75, [4] = 120 },
+	newSpell = 20,
+	keywords = {
+		["暴击伤害"] = 1.1, ["暴击几率"] = 1.5, ["效果范围"] = 0.5, ["冷却时间"] = 1.0,
+		["伤害减免"] = 1.0, ["持续时间"] = 0.8, ["最大生命值"] = 0.8, ["每秒生命值"] = 0.6,
+		["生命恢复"] = 0.5, ["移动速度"] = 2.0, ["拾取范围"] = 0.2, ["技能目标"] = 1.0,
+		["经验值"] = 0.3, ["伤害"] = 1.2, ["暴击"] = 1.2, ["范围"] = 0.5, ["冷却"] = 1.0,
+		["金币"] = 0.3, ["治疗"] = 0.5, ["护甲"] = 0.6, ["幸运"] = 1.5, ["充能"] = 1.0,
+		["目标"] = 1.0,
+	},
+	avoid = { ["闪避"] = -0.5, ["减速"] = -1.0, ["无法受到治疗"] = -3.0 },
+seenItems = {},
+itemAffixSeen = {},
+pools = {},
+	poolCount = {},
+
+	skillAffix = AffixDefaults(P.SKILL_AFFIX_ORDER, true),
+	itemAffix = (function()
+		local on = {
+			["伤害"] = true, ["暴击伤害"] = true, ["暴击几率"] = true, ["范围"] = true,
+			["冷却时间"] = true, ["吸收"] = true, ["移动速度"] = true, ["幸运"] = true,
+		}
+		local t = {}
+		for _, n in ipairs(P.ITEM_AFFIX_ORDER) do t[n] = on[n] or false end
+		return t
+	end)(),
+}
+
+function P.EnsureDB()
+	if type(BDPickerDB) ~= "table" then BDPickerDB = {} end
+	local db = BDPickerDB
+	for k, v in pairs(DEFAULTS) do
+		if type(v) == "table" then
+			if type(db[k]) ~= "table" then db[k] = {} end
+			for k2, v2 in pairs(v) do
+				if db[k][k2] == nil then db[k][k2] = v2 end
+			end
+		elseif db[k] == nil then
+			db[k] = v
+		end
+	end
+	if db.auto ~= nil then
+		if db.auto then db.autoSpell, db.autoItem = true, true end
+		db.auto = nil
+	end
+	if type(db.skillBonus) == "table" and #db.rules == 0 then
+		local tmp = {}
+		for name, v in pairs(db.skillBonus) do
+			if type(name) == "string" and name ~= "" then
+				table.insert(tmp, { name = name, v = tonumber(v) or 0 })
+			end
+		end
+		table.sort(tmp, function(a, b) return a.v > b.v end)
+		for _, e in ipairs(tmp) do
+			table.insert(db.rules, { kind = "spell", name = e.name, affix = "不限", rarity = -1 })
+		end
+		db.skillBonus = nil
+	end
+	local ALIAS = { ["冷却"] = "冷却时间", ["持续时间"] = "持续时间", ["目标"] = "不限", ["治疗"] = "治疗" }
+	local clean = {}
+	for i = 1, #db.rules do
+		local r = db.rules[i]
+		if type(r) == "table" then
+			if r.affix and ALIAS[r.affix] then r.affix = ALIAS[r.affix] end
+			if r.rarity == nil then r.rarity = -1 end
+			if not r.kind then r.kind = "spell" end
+			if r.picks == nil then r.picks = 0 end
+
+			if not r.lspell then
+				local okE, e = pcall(P.ItemEntry, r.name)
+				if okE and e and e.spell then
+					r.lspell, r.len = e.spell, e.en
+					r.name = P.LegendName(e)
+				end
+			end
+			table.insert(clean, r)
+		end
+	end
+	db.rules = clean
+
+	if db.pos == nil then db.pos = "BOTTOMLEFT" end
+	if db.x == nil then db.x = 12 end
+	if db.y == nil then db.y = 150 end
+	if db.show == nil then db.show = true end
+	if db.panelScale == nil then db.panelScale = 1 end
+	if db.winPos == nil then db.winPos = { point = "CENTER", rel = "CENTER", x = 0, y = 10 } end
+
+	if type(db.focus) ~= "table" then db.focus = {} end
+	do
+		local migrated = nil
+		for _, cat in ipairs({ "spell", "ring", "trinket", "amulet" }) do
+			if type(db.focus[cat]) ~= "table" then
+				if cat == "spell" and #db.focus > 0 then
+					migrated = db.focus
+					db.focus = { spell = {} }
+					for _, v in ipairs(migrated) do
+						if type(v) == "string" and v ~= "" then table.insert(db.focus.spell, v) end
+					end
+				else
+					db.focus[cat] = {}
+				end
+			end
+		end
+		for _, cat in ipairs({ "spell", "ring", "trinket", "amulet" }) do
+			local keep = {}
+			for _, v in ipairs(db.focus[cat] or {}) do
+				if type(v) == "string" and v ~= "" then table.insert(keep, v) end
+			end
+			db.focus[cat] = keep
+		end
+	end
+	if type(db.slotOf) ~= "table" then db.slotOf = {} end
+
+	if type(db.runSet) ~= "table" then db.runSet = {} end
+	if type(db.offSet) ~= "table" then db.offSet = {} end
+	for _, cat in ipairs({ "spell", "ring", "trinket", "amulet" }) do
+		if type(db.runSet[cat]) ~= "table" then db.runSet[cat] = {} end
+		if type(db.offSet[cat]) ~= "table" then db.offSet[cat] = {} end
+	end
+
+	if db.showArrow == nil then db.showArrow = true end
+	if db.showCardBorder == nil then db.showCardBorder = true end
+	if db.arrowColor == nil then db.arrowColor = "red" end
+	if db.borderColor == nil then db.borderColor = "red" end
+
+	if type(db.builds) ~= "table" or #db.builds == 0 then
+		db.builds = { { name = P.DefaultBuildName(), rules = db.rules, focus = db.focus } }
+		db.buildIdx = 1
+	end
+	db.buildIdx = tonumber(db.buildIdx) or 1
+	if not db.builds[db.buildIdx] then db.buildIdx = 1 end
+	for i, b in ipairs(db.builds) do
+		if type(b) ~= "table" then db.builds[i] = { name = "方案" .. i, rules = {} } end
+		if type(b.rules) ~= "table" then b.rules = {} end
+		if type(b.name) ~= "string" or b.name == "" then b.name = "方案" .. i end
+		if type(b.cls) ~= "string" or b.cls == "" then b.cls = P.GuessBuildClass(b.name) end
+		if type(b.focus) ~= "table" then b.focus = {} end
+	end
+	db.builds[db.buildIdx].rules = db.rules
+	if type(db.focus) ~= "table" then db.focus = {} end
+	db.builds[db.buildIdx].focus = db.focus
+end
+
+function P.DefaultBuildName()
+	local cls = (P.CurrentClassName and P.CurrentClassName()) or "通用"
+	return cls .. " · 主方案"
+end
+
+function P.GuessBuildClass(name)
+	local gens = AZS_GEN and AZS_GEN.classes
+	if type(name) == "string" and type(gens) == "table" then
+		for _, c in ipairs(gens) do
+			local en = c.name or c.token
+			local cn = (AZS_L and AZS_L[en]) or en
+			if type(cn) == "string" and cn ~= "" and string.sub(name, 1, #cn) == cn then
+				return c.token
+			end
+		end
+	end
+	return P.CurrentClassToken()
+end
+
+function P.Builds()
+	return BDPickerDB and BDPickerDB.builds or {}
+end
+
+function P.CurrentBuild()
+	local builds = P.Builds()
+	return builds[BDPickerDB.buildIdx or 1]
+end
+
+function P.SwitchBuild(i)
+	local db = BDPickerDB
+	if not db.builds[i] then return false end
+	if db.builds[db.buildIdx] then
+		db.builds[db.buildIdx].rules = db.rules
+		db.builds[db.buildIdx].focus = db.focus
+	end
+	db.buildIdx = i
+	db.rules = db.builds[i].rules
+	if type(db.builds[i].focus) ~= "table" then db.builds[i].focus = {} end
+	db.focus = db.builds[i].focus
+	P.Log("切换构筑方案 → %s", tostring(db.builds[i].name))
+
+	if P.EnsureRulesInBuild then P.EnsureRulesInBuild() end
+	P.OnDBChanged()
+	return true
+end
+
+function P.AddBuild(name)
+	local db = BDPickerDB
+	local builds = db.builds
+	local n = #builds + 1
+	local entry = { name = name or (P.DefaultBuildName() .. " " .. n), rules = {}, cls = P.CurrentClassToken(), focus = {} }
+	builds[db.buildIdx].rules = db.rules
+	builds[db.buildIdx].focus = db.focus
+	table.insert(builds, entry)
+	db.buildIdx = #builds
+	db.rules = entry.rules
+	db.focus = entry.focus
+	P.OnDBChanged()
+	return entry
+end
+
+function P.DuplicateBuild()
+	local db = BDPickerDB
+	local src = db.builds[db.buildIdx]
+	if not src then return nil end
+
+	local copyRules = {}
+	for i, r in ipairs(db.rules) do
+		local t = {}
+		for k, v in pairs(r) do t[k] = v end
+		copyRules[i] = t
+	end
+	local copyFocus = {}
+	for cat, list in pairs(db.focus or {}) do
+		local t = {}
+		for k, v in ipairs(list) do t[k] = v end
+		copyFocus[cat] = t
+	end
+	local entry = { name = tostring(src.name) .. " 副本", rules = copyRules, cls = src.cls or P.CurrentClassToken(), focus = copyFocus }
+	table.insert(db.builds, entry)
+	db.buildIdx = #db.builds
+	db.rules = entry.rules
+	db.focus = entry.focus
+	P.OnDBChanged()
+	return entry
+end
+
+function P.RemoveBuild(i)
+	local db = BDPickerDB
+	if #db.builds <= 1 then return false end
+	i = i or db.buildIdx
+	if not db.builds[i] then return false end
+	table.remove(db.builds, i)
+	if db.buildIdx > #db.builds then db.buildIdx = #db.builds end
+	db.rules = db.builds[db.buildIdx].rules
+	if type(db.builds[db.buildIdx].focus) ~= "table" then db.builds[db.buildIdx].focus = {} end
+	db.focus = db.builds[db.buildIdx].focus
+	P.OnDBChanged()
+	return true
+end
+
+function P.RenameBuild(i, name)
+	local db = BDPickerDB
+	if not db.builds[i] or not name or name == "" then return false end
+	db.builds[i].name = name
+	P.OnDBChanged()
+	return true
+end
+
+P.CATS = {
+	{ key = "spell", label = "技能", rule = "spell" },
+	{ key = "ring", label = "戒指", rule = "item" },
+	{ key = "trinket", label = "饰品", rule = "item" },
+	{ key = "amulet", label = "护符", rule = "item" },
+}
+function P.CatLabel(cat)
+	for _, c in ipairs(P.CATS) do if c.key == cat then return c.label end end
+	return "技能"
+end
+function P.RuleKind(cat)
+	return (cat == "spell") and "spell" or "item"
+end
+
+P.ITEM_SLOT_BY_KEY = {
+	["accuria"] = "ring",
+	["archimtiros"] = "ring",
+	["ashen_band"] = "ring",
+	["blooddrinker"] = "ring",
+	["dark_iron"] = "ring",
+	["devoured"] = "ring",
+	["dragonslayer"] = "ring",
+	["elder_council_signet"] = "ring",
+	["elementium_signet"] = "ring",
+	["quick_strike"] = "ring",
+	["seal_damned"] = "ring",
+	["spell_power"] = "ring",
+	["abomination_jar"] = "trinket",
+	["bell_of_enraging_resonance"] = "trinket",
+	["blackhand"] = "trinket",
+	["bloodlust_brooch"] = "trinket",
+	["carrot"] = "trinket",
+	["chosen"] = "trinket",
+	["crusade"] = "trinket",
+	["darkmoon_volcano"] = "trinket",
+	["deathbringer"] = "trinket",
+	["dragonspine"] = "trinket",
+	["earthstrike"] = "trinket",
+	["eldre_thalas"] = "trinket",
+	["foreign_object"] = "trinket",
+	["fury_of_angerforge"] = "trinket",
+	["greatness"] = "trinket",
+	["guldan_skull"] = "trinket",
+	["heart_of_ignacious"] = "trinket",
+	["hoj"] = "trinket",
+	["hourglass"] = "trinket",
+	["insignia"] = "trinket",
+	["lifegiving"] = "trinket",
+	["madness"] = "trinket",
+	["onyxia_blood"] = "trinket",
+	["phylactery"] = "trinket",
+	["remote"] = "trinket",
+	["soulstone"] = "trinket",
+	["star_of_mystaria"] = "trinket",
+	["tep"] = "trinket",
+	["theralions_mirror"] = "trinket",
+	["tsunami"] = "trinket",
+	["violet_eye"] = "trinket",
+	["war_horn"] = "trinket",
+	["animated_chain"] = "amulet",
+	["darkmoon"] = "amulet",
+	["dragonwrath"] = "amulet",
+	["enlightenment"] = "amulet",
+	["eye_of_hakkar"] = "amulet",
+	["fallen_dragon"] = "amulet",
+	["fangs_of_the_father"] = "amulet",
+	["fire_lord"] = "amulet",
+	["jeklik"] = "amulet",
+	["malice_stone"] = "amulet",
+	["mark_of_fordring"] = "amulet",
+	["onyxia_tooth"] = "amulet",
+	["prestor"] = "amulet",
+	["shadowmourne"] = "amulet",
+	["south_seas_kelp"] = "amulet",
+	["steadfast_might"] = "amulet",
+	["talvash"] = "amulet",
+	["thoridal"] = "amulet",
+	["valanyr"] = "amulet",
+	["vek_nilash"] = "amulet",
+	["warglaives"] = "amulet",
+	["woven_ivy"] = "amulet",
+}
+
+P.LEGEND_AMULETS = {
+	{ spell = "adrenaline_rush", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "aimed_shot", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "anti_magic_shell", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "arcane_barrage", en = "Talisman of the Tempest", icon = "INV_Jewelry_Necklace_30Naxxramas" },
+	{ spell = "arcane_explosion", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "arcane_missiles", en = "Stormcaller's Amulet", icon = "INV_Jewelry_Necklace_AhnQiraj_02" },
+	{ spell = "arcane_power", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "arcane_shot", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "auto_shot", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "avengers_shield", en = "Talisman of the Tempest", icon = "INV_Jewelry_Necklace_30Naxxramas" },
+	{ spell = "avenging_wrath", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "backstab", en = "The Reaper's Amulet", icon = "INV_Jewelry_Necklace_27Naxxramas" },
+	{ spell = "barkskin", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "battle_shout", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "berserk", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "black_arrow", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "black_ox_statue", en = "Amulet of the Ancients", icon = "INV_Jewelry_Necklace_23" },
+	{ spell = "blackout_kick", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "blade_dance", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "blade_flurry", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "bladestorm", en = "Amulet of the Ancients", icon = "INV_Jewelry_Necklace_23" },
+	{ spell = "blast_wave", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "blizzard", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "blood_boil", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "bloodlust", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "bloodrage", en = "Charm of the Fated Hour", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "bloodthirst", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "blur", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "breath_of_fire", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "chain_lightning", en = "Talisman of the Tempest", icon = "INV_Jewelry_Necklace_30Naxxramas" },
+	{ spell = "chains_of_ice", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "chaos_bolt", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "chaos_nova", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "chaos_strike", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "charging_ox_wave", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "chi_burst", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "chi_explosion", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "chi_orbit", en = "Amulet of the Ancients", icon = "INV_Jewelry_Necklace_23" },
+	{ spell = "chi_wave", en = "Talisman of the Tempest", icon = "INV_Jewelry_Necklace_30Naxxramas" },
+	{ spell = "chimera_shot", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "circle_of_healing", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "cleave", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "cloak_of_shadows", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "collapsing_star", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "concussive_shot", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "cone_of_cold", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "consecration", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "consume", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "corruption", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "crackling_jade_lightning", en = "Talisman of the Tempest", icon = "INV_Jewelry_Necklace_30Naxxramas" },
+	{ spell = "crusader_strike", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "curse_of_agony", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "darkness", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "death_and_decay", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "death_coil", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "death_strike", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "deep_freeze", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "demo_shout", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "demon_spikes", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "demonic_empowerment", en = "The Legionlord's Medallion", icon = "INV_Jewelry_Necklace_13" },
+	{ spell = "demons_bite", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "devouring_plague", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "dh_metamorphosis", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "dispersion", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "divine_shield", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "divine_storm", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "dk_death_coil", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "dragons_breath", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "drain_life", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "earth_shock", en = "Earthshatter Seal", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "entangling_roots", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "envenom", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "eviscerate", en = "The Reaper's Amulet", icon = "INV_Jewelry_Necklace_27Naxxramas" },
+	{ spell = "execute", en = "The Reaper's Amulet", icon = "INV_Jewelry_Necklace_27Naxxramas" },
+	{ spell = "exorcism", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "expel_harm", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "exploding_keg", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "explosive_shot", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "explosive_trap", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "eye_beam", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "faerie_fire", en = "Charm of the Fated Hour", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "fan_of_knives", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "fear", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "fel_devastation", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "fel_rush", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "felblade", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "feral_spirit", en = "The Legionlord's Medallion", icon = "INV_Jewelry_Necklace_23" },
+	{ spell = "fiery_brand", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "fire_blast", en = "Stormcaller's Amulet", icon = "INV_Jewelry_Necklace_AhnQiraj_02" },
+	{ spell = "fire_nova", en = "Cinderheart Pendant", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "fireball", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "fists_of_fury", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "flame_shock", en = "Emberwake Pendant", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "flamestrike", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "fortifying_brew", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "frost_nova", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "frost_shock", en = "Winter's Embrace", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "frost_strike", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "frost_trap", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "frostbolt", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "frostfire_bolt", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "ghostly_strike", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "gouge", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "hammer_of_justice", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "hammer_of_the_righteous", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "hammer_of_wrath", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "haunt", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "healing_sphere", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "heart_strike", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "hellfire", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "heroic_throw", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "heroism", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "holy_fire", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "holy_light", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "holy_nova", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "holy_shield", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "holy_shock", en = "Stormcaller's Amulet", icon = "INV_Jewelry_Necklace_AhnQiraj_02" },
+	{ spell = "holy_wrath", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "horn_of_winter", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "howling_blast", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "hundred_hand_slap", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "hunters_mark", en = "Charm of the Fated Hour", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "hurricane", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "ice_barrier", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "ice_block", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "ice_lance", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "icebound_fortitude", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "icy_touch", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "icy_veins", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "immolate", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "immolation_aura", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "immolation_trap", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "insect_swarm", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "invoke_xuen", en = "The Legionlord's Medallion", icon = "INV_Jewelry_Necklace_23" },
+	{ spell = "jab", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "judgement", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "keg_smash", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "kidney_shot", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "kill_command", en = "The Legionlord's Medallion", icon = "INV_Jewelry_Necklace_23" },
+	{ spell = "kill_shot", en = "The Reaper's Amulet", icon = "INV_Jewelry_Necklace_27Naxxramas" },
+	{ spell = "killing_spree", en = "Stormcaller's Amulet", icon = "INV_Jewelry_Necklace_AhnQiraj_02" },
+	{ spell = "lacerate", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "lava_burst", en = "Magmaheart Pendant", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "lava_lash", en = "Cinderlash Pendant", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "leg_sweep", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "lightning_bolt", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "lightwell", en = "Charm of the Fated Hour", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "living_bomb", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "magma_totem", en = "Amulet of the Ancients", icon = "INV_Jewelry_Necklace_23" },
+	{ spell = "mana_tea", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "mangle", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "metamorphosis", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "mind_blast", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "mind_flay", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "mind_sear", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "mirror_image", en = "The Legionlord's Medallion", icon = "INV_Jewelry_Necklace_23" },
+	{ spell = "moonfire", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "mortal_strike", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "multi_shot", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "mutilate", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "obliterate", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "penance", en = "Stormcaller's Amulet", icon = "INV_Jewelry_Necklace_AhnQiraj_02" },
+	{ spell = "pestilence", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "plague_strike", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "polymorph", en = "Charm of the Fated Hour", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "power_infusion", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "psychic_scream", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "pw_shield", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "pyroblast", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "rain_of_fire", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "rapid_fire", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "redemption", en = "Charm of the Fated Hour", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "regrowth", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "rejuvenation", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "rend", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "renew", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "renewing_mist", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "ring_of_peace", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "riptide", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "rising_sun_kick", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "rockbiter", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "rupture", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "rushing_jade_wind", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "sacred_shield", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "scourge_strike", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "seal_fate", en = "Charm of the Fated Hour", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "searing_pain", en = "Stormcaller's Amulet", icon = "INV_Jewelry_Necklace_AhnQiraj_02" },
+	{ spell = "searing_totem", en = "Amulet of the Ancients", icon = "INV_Jewelry_Necklace_23" },
+	{ spell = "serpent_sting", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "shadow_bolt", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "shadowflame", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "shadowfury", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "shear", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "shield_slam", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "shield_wall", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "shockwave", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "shred", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "sigil_of_flame", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "sigil_of_misery", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "sinister_strike", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "slice_and_dice", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "smite", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "song_of_chiji", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "soul_cleave", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "soul_fire", en = "Charm of the Fated Hour", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "spectral_sight", en = "Eye of Leotheras", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "spinning_crane_kick", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "spirit_bomb", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "starfall", en = "Stormcaller's Amulet", icon = "INV_Jewelry_Necklace_AhnQiraj_02" },
+	{ spell = "starfire", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "steady_shot", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "storm_earth_and_fire", en = "The Legionlord's Medallion", icon = "INV_Jewelry_Necklace_23" },
+	{ spell = "stormstrike", en = "Eye of the Tempest", icon = "INV_Jewelry_Necklace_16" },
+	{ spell = "strike_of_the_windlord", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "summon_gargoyle", en = "The Legionlord's Medallion", icon = "INV_Jewelry_Necklace_23" },
+	{ spell = "sw_pain", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "swipe", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "the_hunt", en = "The Reaper's Amulet", icon = "INV_Jewelry_Necklace_27Naxxramas" },
+	{ spell = "thorns", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "throw_glaive", en = "Talisman of the Tempest", icon = "INV_Jewelry_Necklace_30Naxxramas" },
+	{ spell = "thunder_clap", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "tiger_palm", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "tigereye_brew", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "touch_of_death", en = "The Reaper's Amulet", icon = "INV_Jewelry_Necklace_27Naxxramas" },
+	{ spell = "typhoon", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "unholy_blight", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "unstable_affliction", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "vampiric_touch", en = "Pendant of the Plague", icon = "INV_Jewelry_Necklace_28Naxxramas" },
+	{ spell = "vengeful_retreat", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "victory_rush", en = "Medallion of the Bladestorm", icon = "INV_Jewelry_Necklace_18" },
+	{ spell = "void_metamorphosis", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "void_ray", en = "Breath of the Black Dragon", icon = "INV_Jewelry_Necklace_19" },
+	{ spell = "volley", en = "Amulet of the Inferno", icon = "INV_Jewelry_Necklace_AhnQiraj_04" },
+	{ spell = "whirling_dragon_punch", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "whirlwind", en = "Heart of the Earthshaker", icon = "INV_Jewelry_Necklace_AhnQiraj_03" },
+	{ spell = "wild_growth", en = "The Eternal Talisman", icon = "INV_Jewelry_Necklace_21" },
+	{ spell = "wrath", en = "Eye of the Splitting Sky", icon = "INV_Jewelry_Necklace_16" },
+}
+
+P.ITEM_CLASSES = {
+	["dragonwrath"] = { "MAGE", "WARLOCK", "PRIEST", "SHAMAN", "DRUID" },
+	["fangs_of_the_father"] = { "ROGUE" },
+	["shadowmourne"] = { "DEATHKNIGHT" },
+	["thoridal"] = { "HUNTER" },
+	["warglaives"] = { "WARRIOR", "ROGUE", "DEMONHUNTER" },
+}
+
+local VALID_SLOT = { ring = true, trinket = true, amulet = true }
+local RING_ICON = "INV_Jewelry_Ring"
+local RING_WORD = { "Ring", "Band", "Seal", "Signet" }
+
+function P.ItemKeyOf(name)
+	if not name or name == "" then return nil end
+	local gen = AZS_GEN
+	if not gen then return nil end
+	for _, list in ipairs({ gen.jewels, gen.amulets }) do
+		if list then
+			for i = 1, #list do
+				local it = list[i]
+if it and it.key and ((P.LStr and P.LStr(it.name)) or it.name) == name then
+	return it.key
+end
+			end
+		end
+	end
+	return nil
+end
+
+function P.SlotOf(name, icon)
+	local db = BDPickerDB
+local s = db and db.slotOf and db.slotOf[name]
+	if s and VALID_SLOT[s] then return s end
+	local e = P.ItemEntry(name)
+	if e and VALID_SLOT[e.slot] then return e.slot end
+	local key = P.ItemKeyOf(name)
+	if key and P.ITEM_SLOT_BY_KEY[key] then return P.ITEM_SLOT_BY_KEY[key] end
+	if icon and string.find(tostring(icon), RING_ICON, 1, true) then return "ring" end
+	local nm = tostring(name or "")
+	for _, w in ipairs(RING_WORD) do
+		if string.find(nm, w, 1, true) then return "ring" end
+	end
+	return "trinket"
+end
+
+function P.NoteSlot(name, slot)
+	if not name or name == "" or not slot or slot == "" then return end
+	if not VALID_SLOT[tostring(slot)] then return end
+	local db = BDPickerDB
+	if not db then return end
+	if type(db.slotOf) ~= "table" then db.slotOf = {} end
+	db.slotOf[name] = slot
+end
+
+local itemIndex, legendByZh, itemOrder, itemToken
+
+function P.SpellZhName(spellKey)
+	if not spellKey then return nil end
+	local groups = AZS_GEN and AZS_GEN.spells
+	if groups then
+		for _, list in pairs(groups) do
+			for i = 1, #list do
+				if list[i].key == spellKey then
+					return (P.LStr and P.LStr(list[i].name)) or list[i].name
+				end
+			end
+		end
+	end
+	return spellKey
+end
+
+function P.LegendName(entry)
+	local db = BDPickerDB
+	local base = db and db.legendBase and entry.spell and db.legendBase[entry.spell]
+	if not base then base = (P.LStr and P.LStr(entry.en)) or entry.en end
+	local zh = P.SpellZhName(entry.spell) or entry.spell
+	return tostring(base) .. ":" .. tostring(zh)
+end
+
+local function ClassSpellSet(token)
+	local set = {}
+	local list = token and AZS_GEN and AZS_GEN.spells and AZS_GEN.spells[token]
+	for i = 1, #(list or {}) do set[list[i].key] = true end
+	return set
+end
+
+function P.ClassHasSpell(spellKey, token)
+	if not spellKey then return false end
+	if not token then return false end
+	local list = AZS_GEN and AZS_GEN.spells and AZS_GEN.spells[token]
+	for i = 1, #(list or {}) do if list[i].key == spellKey then return true end end
+	return false
+end
+
+function P.BuildItemIndex(token)
+	token = token or P.CurrentClassToken()
+	if itemIndex and itemToken == token then return itemIndex end
+	itemToken = token
+	itemIndex, legendByZh, itemOrder = {}, {}, {}
+	local function allow(key)
+		local cls = key and P.ITEM_CLASSES[key]
+		if not cls then return true end
+		if not token then return true end
+		for _, t in ipairs(cls) do if t == token then return true end end
+		return false
+	end
+	local function put(e)
+		local en = e.en
+		itemIndex[(P.LStr and P.LStr(en)) or en] = e
+		itemIndex[en] = e
+		itemOrder[#itemOrder + 1] = e
+	end
+	local gen = AZS_GEN
+	if gen then
+		for _, it in ipairs(gen.jewels or {}) do
+			if allow(it.key) then
+				put({ slot = P.ITEM_SLOT_BY_KEY[it.key] or "trinket", en = it.name, icon = it.icon, key = it.key })
+			end
+		end
+		for _, it in ipairs(gen.amulets or {}) do
+			if allow(it.key) then
+				put({ slot = "amulet", en = it.name, icon = it.icon, key = it.key })
+			end
+		end
+	end
+
+	local spells = ClassSpellSet(token)
+	for _, row in ipairs(P.LEGEND_AMULETS or {}) do
+		if spells[row.spell] then
+			local e = { slot = "amulet", en = row.en, icon = row.icon, spell = row.spell }
+			local nm = P.LegendName(e)
+			itemIndex[nm] = e
+			put(e)
+			legendByZh[(P.SpellZhName(row.spell)) or row.spell] = e
+		end
+	end
+	return itemIndex
+end
+
+function P.ItemEntry(name)
+	if not name or name == "" then return nil end
+	P.BuildItemIndex()
+	local e = itemIndex[name]
+	if e then return e end
+	local _, suffix = string.match(name, "^(.+)[:：](.+)$")
+	if suffix then
+		local le = legendByZh[suffix]
+		if le then return le end
+	end
+	return nil
+end
+
+function P.CapKey(name)
+	local e = P.ItemEntry(name)
+	if e and e.spell then return "L:" .. e.spell end
+	return name
+end
+
+function P.LearnLegendBase(spellKey, realName)
+	if not spellKey or not realName then return end
+	local base = string.match(realName, "^(.+)[:：].+$")
+	if not base or base == "" then return end
+	local db = BDPickerDB
+	if not db then return end
+	if type(db.legendBase) ~= "table" then db.legendBase = {} end
+	if db.legendBase[spellKey] == base then return end
+	db.legendBase[spellKey] = base
+	itemIndex, itemToken = nil, nil
+end
+
+function P.ItemEntries()
+	P.BuildItemIndex()
+	local out = {}
+	for i = 1, #itemOrder do out[i] = itemOrder[i] end
+	return out
+end
+
+function P.RunSpells()
+	local out = {}
+	local seen = {}
+	local rows = AZS_SPELLS
+	if type(rows) == "table" then
+		for _, row in ipairs(rows) do
+			local name
+			if AZS_SpellName then name = AZS_SpellName(row.spell) end
+			if not name then name = row.key end
+			if name and name ~= "" and not seen[name] then
+				seen[name] = true
+				table.insert(out, { name = name, rank = tonumber(row.rank), icon = P.IconFor("spell", name) })
+			end
+		end
+	end
+	if #out == 0 then
+		for name in pairs((BDPickerDB and BDPickerDB.acc) or {}) do
+			if not seen[name] then
+				seen[name] = true
+				table.insert(out, { name = name, rank = nil, icon = P.IconFor("spell", name) })
+			end
+		end
+		table.sort(out, function(a, b) return tostring(a.name) < tostring(b.name) end)
+	end
+
+	local focus = BDPickerDB and BDPickerDB.focus and BDPickerDB.focus.spell
+	if type(focus) == "table" then
+		for _, name in ipairs(focus) do
+			if name and name ~= "" and not seen[name] then
+				seen[name] = true
+				table.insert(out, { name = name, rank = nil, icon = P.IconFor("spell", name), manual = true })
+			end
+		end
+	end
+	return out
+end
+
+local function FocusList(cat)
+	local db = BDPickerDB
+	if not db then return {} end
+	if type(db.focus) ~= "table" then db.focus = {} end
+	if type(db.focus[cat]) ~= "table" then db.focus[cat] = {} end
+	return db.focus[cat]
+end
+
+local function RunSetList(cat)
+	local db = BDPickerDB
+	if not db then return {} end
+	if type(db.runSet) ~= "table" then db.runSet = {} end
+	if type(db.runSet[cat]) ~= "table" then db.runSet[cat] = {} end
+	return db.runSet[cat]
+end
+
+local function OffList(cat)
+	local db = BDPickerDB
+	if not db then return {} end
+	if type(db.offSet) ~= "table" then db.offSet = {} end
+	if type(db.offSet[cat]) ~= "table" then db.offSet[cat] = {} end
+	return db.offSet[cat]
+end
+P.FocusList, P.RunSetList, P.OffList = FocusList, RunSetList, OffList
+
+local function ListRemove(list, name)
+	for i, v in ipairs(list) do
+		if v == name then
+			table.remove(list, i)
+			return true
+		end
+	end
+	return false
+end
+
+local function ListAdd(list, name)
+	for _, v in ipairs(list) do if v == name then return false end end
+	table.insert(list, name)
+	return true
+end
+
+function P.BuildList(cat)
+	local db = BDPickerDB
+	local out, seen = {}, {}
+	local function add(name, manual)
+		if not name or name == "" or seen[name] then return end
+		seen[name] = true
+		table.insert(out, {
+			name = name, rank = P.RunRank(name, cat),
+			icon = P.IconFor(cat == "spell" and "spell" or "item", name),
+			manual = manual, state = P.StateOf(name, cat) or "build",
+		})
+	end
+
+	for _, name in ipairs(FocusList(cat)) do add(name, true) end
+	for _, name in ipairs(RunSetList(cat)) do add(name, true) end
+	for _, name in ipairs(OffList(cat)) do add(name, true) end
+	return out
+end
+
+function P.RunRank(name, cat)
+	if cat and cat ~= "spell" then return nil end
+	for _, e in ipairs(P.RunSpells()) do
+		if e.name == name then return e.rank end
+	end
+	return nil
+end
+
+function P.InRun(name, cat)
+	cat = cat or "spell"
+	if not name then return false end
+	if cat == "spell" then
+		for _, e in ipairs(P.RunSpells()) do if e.name == name and not e.manual then return true end end
+	end
+	for _, v in ipairs(FocusList(cat)) do if v == name then return true end end
+	return false
+end
+
+P.STATE_LABEL = { build = "构筑", run = "局内", off = "清空" }
+
+function P.StateOf(name, cat)
+	cat = cat or "spell"
+	if not name then return nil end
+	for _, v in ipairs(OffList(cat)) do if v == name then return "off" end end
+
+	for _, v in ipairs(RunSetList(cat)) do if v == name then return "run" end end
+	if P.InFocus(name, cat) then return "build" end
+	return nil
+end
+
+function P.SetState(name, cat, st)
+	if not name or name == "" then return false end
+	cat = cat or "spell"
+	local focus, run, off = FocusList(cat), RunSetList(cat), OffList(cat)
+	if st == "build" then
+		ListRemove(off, name)
+		ListRemove(run, name)
+		ListAdd(focus, name)
+	elseif st == "run" then
+		ListRemove(off, name)
+		ListRemove(focus, name)
+		ListAdd(run, name)
+	elseif st == "off" then
+		ListRemove(focus, name)
+		ListRemove(run, name)
+		ListAdd(off, name)
+	elseif st == nil then
+		ListRemove(focus, name)
+		ListRemove(run, name)
+		ListRemove(off, name)
+		st = "blank"
+	else
+		return false
+	end
+	P.Log("构筑状态[%s] %s = %s", tostring(cat), tostring(name), tostring(P.STATE_LABEL[st] or st))
+	return true
+end
+
+function P.BuildPos(cat, name)
+	if not name then return nil end
+	for i, v in ipairs(FocusList(cat or "spell")) do
+		if v == name then return i end
+	end
+	return nil
+end
+
+function P.MoveFocus(cat, name, target)
+	if not name or not target or name == target then return false end
+	local list = FocusList(cat or "spell")
+	local from, to
+	for i, v in ipairs(list) do
+		if v == name then from = i end
+		if v == target then to = i end
+	end
+	if not from or not to or from == to then return false end
+	local v = table.remove(list, from)
+	table.insert(list, to, v)
+	P.OnDBChanged()
+	return true
+end
+
+function P.SameItem(a, b)
+	if not a or not b or a == "" or b == "" then return false end
+	a, b = tostring(a), tostring(b)
+	if a == b then return true end
+	local okA, ka = pcall(P.ItemKeyOf, a)
+	local okB, kb = pcall(P.ItemKeyOf, b)
+	if okA and okB and ka and kb and ka == kb then return true end
+	local sa = string.match(a, ":([^:]+)$")
+	local sb = string.match(b, ":([^:]+)$")
+	if sa and sb and sa == sb then return true end
+	return false
+end
+
+function P.BuildPosAny(cat, name)
+	local direct = P.BuildPos(cat, name)
+	if direct then return direct end
+	for i, v in ipairs(FocusList(cat or "spell")) do
+		if P.SameItem(v, name) then return i end
+	end
+	return nil
+end
+
+function P.WornAmulet()
+	local gear = _G.AZS_GEAR
+	if type(gear) ~= "table" then return nil, nil end
+	for _, g in ipairs(gear) do
+		if type(g) == "table" and g.slot == "amulet" then
+			return tostring(g.name or ""), g
+		end
+	end
+	return nil, nil
+end
+
+function P.AmuletBlock(card)
+	if type(card) ~= "table" then return false end
+
+	if card.mode ~= "amulet" then return false end
+	local worn = P.WornAmulet()
+	if not worn or worn == "" then return false end
+	if P.SameItem(worn, card._name) then return false end
+	local wp = P.BuildPosAny("amulet", worn)
+	if not wp then return false end
+	local cp = P.BuildPosAny("amulet", card._name)
+	if not cp then return false end
+	if cp <= wp then return false end
+	return true, worn, wp, cp
+end
+
+function P.CycleState(name, cat)
+	local st = P.StateOf(name, cat) or "build"
+	local nxt = ({ build = "run", run = "off", off = "build" })[st] or "build"
+	P.SetState(name, cat, nxt)
+	return nxt
+end
+function P.InFocus(name, cat)
+	cat = cat or "spell"
+	for _, v in ipairs(FocusList(cat)) do if v == name then return true end end
+	return false
+end
+
+function P.CatOfRule(r)
+	if type(r) ~= "table" then return nil end
+	if P.KindOf(r.kind) == "spell" then return "spell" end
+	local name = r.name
+	if r.lspell then name = P.RuleDisplayName(r) end
+	if not name or name == "" then return nil end
+	local ok, e = pcall(P.ItemEntry, name)
+	if ok and e and e.slot then return e.slot end
+	return nil
+end
+
+function P.EnsureRulesInBuild()
+	local db = BDPickerDB
+	if not db or type(db.rules) ~= "table" then return 0 end
+	local fixed = 0
+	for _, r in ipairs(db.rules) do
+		if type(r) == "table" then
+			local name = r.name
+			if r.lspell then name = P.RuleDisplayName(r) end
+			if name and name ~= "" then
+				local cat = P.CatOfRule(r)
+				if cat and P.StateOf(name, cat) ~= "build" then
+					P.SetState(name, cat, "build")
+					fixed = fixed + 1
+				end
+			end
+		end
+	end
+	if fixed > 0 then P.OnDBChanged() end
+	return fixed
+end
+
+function P.AddToRun(name, cat)
+	if not name or name == "" then return false end
+	cat = cat or "spell"
+	if P.InFocus(name, cat) then return false end
+	table.insert(FocusList(cat), name)
+	P.Log("加入构筑[%s] %s", tostring(cat), tostring(name))
+	return true
+end
+
+function P.RemoveFromRun(name, cat)
+	cat = cat or "spell"
+	local list = FocusList(cat)
+	for i, v in ipairs(list) do
+		if v == name then
+			table.remove(list, i)
+			P.Log("从构筑[%s]移除 %s", tostring(cat), tostring(name))
+			return true
+		end
+	end
+	return false
+end
+
+function P.ToggleRun(name, cat)
+	cat = cat or "spell"
+	if P.StateOf(name, cat) ~= nil then
+		P.SetState(name, cat, nil)
+		return false
+	end
+	P.SetState(name, cat, "build")
+	return true
+end
+
+P.COLORS = {
+	{ key = "red", label = "红", r = 1.00, g = 0.20, b = 0.16 },
+	{ key = "orange", label = "橙", r = 1.00, g = 0.58, b = 0.00 },
+	{ key = "yellow", label = "黄", r = 1.00, g = 0.84, b = 0.04 },
+	{ key = "green", label = "绿", r = 0.27, g = 1.00, b = 0.27 },
+	{ key = "cyan", label = "青", r = 0.19, g = 0.85, b = 1.00 },
+	{ key = "blue", label = "蓝", r = 0.10, g = 0.50, b = 1.00 },
+	{ key = "purple", label = "紫", r = 0.76, g = 0.36, b = 0.96 },
+}
+
+function P.ColorOf(key)
+	for _, c in ipairs(P.COLORS) do
+		if c.key == key then return c.r, c.g, c.b end
+	end
+	local d = P.COLORS[1]
+	return d.r, d.g, d.b
+end
+
+function P.ColorLabel(key)
+	for _, c in ipairs(P.COLORS) do
+		if c.key == key then return c.label end
+	end
+	return "红"
+end
+
+function P.AddRule(kind, name)
+	if not name or name == "" then return false, "名字是空的" end
+	local r = { kind = kind, name = name, affix = "不限", rarity = -1, picks = 0 }
+
+	local okE, e = pcall(P.ItemEntry, name)
+	if okE and e and e.spell then
+		r.lspell, r.len = e.spell, e.en
+		r.name = P.LegendName(e)
+	end
+	table.insert(BDPickerDB.rules, r)
+
+	P.EnsureRulesInBuild()
+	P.OnDBChanged()
+	return true
+end
+
+function P.RuleDisplayName(r)
+	if type(r) ~= "table" then return "" end
+	if r.lspell then return P.LegendName({ spell = r.lspell, en = r.len or r.name }) end
+	return tostring(r.name or "")
+end
+
+function P.RuleId(r)
+	if type(r) ~= "table" then return "" end
+	return (r.kind or "spell") .. ":" .. tostring(r.lspell or r.name or "")
+end
+
+function P.SetRulePicks(i, n)
+	local r = BDPickerDB.rules[i]
+	if not r then return end
+	r.picks = tonumber(n) or 0
+	if r.picks < 0 then r.picks = 0 end
+	P.OnDBChanged()
+end
+
+function P.RulePicksUsed(r)
+	if type(r) ~= "table" then return 0 end
+	if r.kind == "spell" then
+		local want = r.name or ""
+		if want == "" then return 0 end
+		for _, e in ipairs(P.RunSpells()) do
+			if e.name and (e.name == want or string.find(e.name, want, 1, true)) then
+				return tonumber(e.rank) or 0
+			end
+		end
+		return 0
+	end
+	return tonumber((BDPickerDB.pickCount or {})[P.RuleId(r)]) or 0
+end
+
+function P.NotePicked(card)
+	local db = BDPickerDB
+	if not db or type(card) ~= "table" then return end
+	if type(db.pickCount) ~= "table" then db.pickCount = {} end
+	local id = "item:" .. tostring(card._lspell or card._cname or card._name or "")
+	db.pickCount[id] = (tonumber(db.pickCount[id]) or 0) + 1
+	P.Log("记一次装备选择：%s", id)
+end
+
+function P.ResetPickCount()
+	BDPickerDB.pickCount = {}
+end
+
+function P.CopyRule(i)
+	local db = BDPickerDB
+	local rules = db and db.rules
+	local r = rules and rules[i]
+	if not r then return false end
+	local c = {}
+	for k, v in pairs(r) do c[k] = v end
+	c.picks = 0
+	table.insert(rules, i + 1, c)
+	P.OnDBChanged()
+	P.Log("复制规则 #%d → #%d（%s）", i, i + 1, tostring(c.name or c.lspell or "?"))
+	return true, i + 1
+end
+
+function P.RemoveRule(i)
+	local db = BDPickerDB
+	if db.rules[i] then
+		table.remove(db.rules, i)
+		P.OnDBChanged()
+	end
+end
+
+function P.MoveRule(i, dir)
+	local db = BDPickerDB
+	local r = db.rules[i]
+	if not r then return end
+	local kind = r.kind or "spell"
+	local step = (dir < 0) and -1 or 1
+	local j = i + step
+	while db.rules[j] do
+		if (db.rules[j].kind or "spell") == kind then break end
+		j = j + step
+	end
+	if not db.rules[j] then return end
+	db.rules[i], db.rules[j] = db.rules[j], db.rules[i]
+	P.OnDBChanged()
+end
+
+function P.MoveRuleTo(fromIdx, toIdx)
+	local db = BDPickerDB
+	local r, t = db.rules and db.rules[fromIdx], db.rules and db.rules[toIdx]
+	if not r or not t or fromIdx == toIdx then return false end
+	if (r.kind or "spell") ~= (t.kind or "spell") then return false end
+	table.remove(db.rules, fromIdx)
+	table.insert(db.rules, toIdx, r)
+	P.OnDBChanged()
+	return true
+end
+
+function P.RuleView(kind)
+	local out = {}
+	for i = 1, #BDPickerDB.rules do
+		local r = BDPickerDB.rules[i]
+		if type(r) == "table" and (r.kind == kind or r.kind == "any") then
+			out[#out + 1] = { rule = r, idx = i }
+		end
+	end
+	return out
+end
+
+function P.RuleCount(kind)
+	local n = 0
+	for i = 1, #BDPickerDB.rules do
+		local r = BDPickerDB.rules[i]
+		if type(r) == "table" and (r.kind == kind or r.kind == "any") then n = n + 1 end
+	end
+	return n
+end
+
+function P.SetRuleAffix(i, affix)
+	local r = BDPickerDB.rules[i]
+	if not r then return end
+	r.affix = affix
+	P.OnDBChanged()
+end
+
+function P.SetRuleRarity(i, rarity)
+	local r = BDPickerDB.rules[i]
+	if not r then return end
+	r.rarity = tonumber(rarity) or -1
+	P.OnDBChanged()
+end
+
+function P.CycleAffix(i)
+	local r = BDPickerDB.rules[i]
+	if not r then return end
+	local idx = 1
+	for k, v in ipairs(P.AFFIXES) do if v == r.affix then idx = k; break end end
+	r.affix = P.AFFIXES[(idx % #P.AFFIXES) + 1]
+	P.OnDBChanged()
+end
+
+P.refreshers = {}
+function P.RegisterRefresh(fn) table.insert(P.refreshers, fn) end
+function P.OnDBChanged()
+
+	local db = BDPickerDB
+	if db and type(db.builds) == "table" and db.builds[db.buildIdx] and type(db.rules) == "table" then
+		db.builds[db.buildIdx].rules = db.rules
+		db.builds[db.buildIdx].focus = db.focus
+	end
+	for _, fn in ipairs(P.refreshers) do if fn then pcall(fn) end end
+	if P.RefreshPanel then pcall(P.RefreshPanel) end
+end
+
+P.log = {}
+function P.Log(fmt, ...)
+	local msg
+	if select("#", ...) > 0 then msg = string.format(fmt, ...) else msg = tostring(fmt) end
+	local t = GetTime and GetTime() or 0
+	table.insert(P.log, string.format("%6.2fs  %s", t, msg))
+	while #P.log > 30 do table.remove(P.log, 1) end
+end
+
+local function LStr(en)
+	if AZS_L and AZS_L[en] then return AZS_L[en] end
+	return en
+end
+P.LStr = LStr
+
+local classNames, classHex
+local function BuildClassMap()
+	classNames, classHex = {}, {}
+	for _, c in ipairs((AZS_GEN and AZS_GEN.classes) or {}) do
+		classNames[c.token] = LStr(c.name or c.token)
+		classHex[c.token] = c.hex
+	end
+end
+
+local function ClassName(token)
+	if not classNames then BuildClassMap() end
+	return classNames[token] or token
+end
+
+function P.ClassHex(token)
+	if not classHex then BuildClassMap() end
+	return classHex[token]
+end
+
+function P.IconPath(icon)
+	if type(icon) ~= "string" or icon == "" then return "Interface\\Icons\\INV_Misc_QuestionMark" end
+	if string.find(icon, "\\", 1, true) then return icon end
+	return "Interface\\Icons\\" .. icon
+end
+
+local iconSpell, iconItem
+local function BuildIconMaps()
+	iconSpell, iconItem = {}, {}
+	for _, list in pairs((AZS_GEN and AZS_GEN.spells) or {}) do
+		for _, s in ipairs(list) do
+			if s.icon then
+				iconSpell[LStr(s.name)] = s.icon
+				iconSpell[s.name] = s.icon
+				if s.key then iconSpell[s.key] = s.icon end
+			end
+		end
+	end
+	local function fill(list)
+		for _, it in ipairs(list or {}) do
+			if it.icon then
+				iconItem[LStr(it.name)] = it.icon
+				iconItem[it.name] = it.icon
+				if it.key then iconItem[it.key] = it.icon end
+			end
+		end
+	end
+	fill(AZS_GEN and AZS_GEN.jewels)
+	fill(AZS_GEN and AZS_GEN.amulets)
+end
+
+function P.IconFor(kind, name)
+	if not iconSpell then BuildIconMaps() end
+	local m = (kind == "spell") and iconSpell or iconItem
+	if not m or not name then return nil end
+	return m[name]
+end
+
+function P.CurrentClassToken()
+	local token
+	if UnitClass then
+		local ok, _, t = pcall(UnitClass, "player")
+		if ok then token = t end
+	end
+	if type(token) ~= "string" or token == "" then
+		token = (BDPickerDB and BDPickerDB.lastClass) or nil
+	end
+	if type(token) == "string" and token ~= "" then
+		if BDPickerDB then BDPickerDB.lastClass = token end
+		return token
+	end
+	return nil
+end
+
+function P.CurrentClassName()
+	local token = P.CurrentClassToken()
+	if not token then return nil end
+	local c = AZS_GEN and AZS_GEN.classByToken and AZS_GEN.classByToken[token]
+	if type(c) == "table" and c.name then return LStr(c.name) end
+	return ClassName(token)
+end
+
+local function RecordPool(name, lines)
+	if not name or name == "" then return end
+	local db = BDPickerDB
+	db.pools[name] = db.pools[name] or {}
+	for _, l in ipairs(lines or {}) do
+		if l.code then db.pools[name][l.code] = true end
+	end
+	db.poolCount[name] = (db.poolCount[name] or 0) + 1
+end
+
+function P.KnownPool(name)
+	local pool = BDPickerDB and BDPickerDB.pools and BDPickerDB.pools[name]
+	if not pool then return nil end
+	local any = false
+	for _, v in pairs(pool) do if v then any = true; break end end
+	if not any then return nil end
+	return pool
+end
+
+function P.AffixPossible(kind, name, affix)
+	if affix == "不限" or affix == "" or not affix then return true end
+	if kind ~= "spell" then return true end
+	local pool = P.KnownPool(name)
+	if not pool then return nil end
+	for _, code in ipairs(P.AFFIX_LETTERS[affix] or {}) do
+		if pool[code] then return true end
+	end
+	return false
+end
+
+function P.AffixSelected(kind, affix)
+	local db = BDPickerDB
+	local sel = (kind == "item") and db.itemAffix or db.skillAffix
+	return sel and sel[affix] and true or false
+end
+
+function P.AffixOrder(kind)
+	return (kind == "item") and P.ITEM_AFFIX_ORDER or P.SKILL_AFFIX_ORDER
+end
+
+function P.SetAffixSelected(kind, affix, on)
+	local db = BDPickerDB
+	local sel = (kind == "item") and db.itemAffix or db.skillAffix
+	sel[affix] = on and true or false
+	P.OnDBChanged()
+end
+
+function P.AffixOptions(kind, name)
+	local out = { { label = "不限", v = "不限" } }
+	local order = P.AffixOrder(kind)
+	local count = 0
+	for _, a in ipairs(order) do
+		if P.AffixSelected(kind, a) then
+			local ok = P.AffixPossible(kind, name, a)
+			if ok == true then
+				table.insert(out, { label = a, v = a })
+				count = count + 1
+			elseif ok == nil then
+				table.insert(out, { label = a .. " |cff777777?|r", v = a, unknown = true })
+				count = count + 1
+			end
+		end
+	end
+	if count == 0 then
+		table.insert(out, { label = "|cff888888（没有勾选词条）|r", v = "不限" })
+	end
+	return out
+end
+
+function P.RarityOptions()
+	local out = {}
+	for _, o in ipairs(P.RARITY_OPTIONS) do
+		local label = o.label
+		if o.v >= 0 then label = string.format("|c%s%s|r", P.RARITY_COLOR[o.v] or "ffffffff", label) end
+		table.insert(out, { label = label, v = o.v })
+	end
+	return out
+end
+
+function P.RarityLabel(v)
+	v = tonumber(v)
+	if v == nil or v < 0 then return "不限" end
+	return string.format("|c%s%s|r", P.RARITY_COLOR[v] or "ffffffff", P.RARITY_CN[v] or "?")
+end
+
+function P.Catalog(kind)
+	local out, seen = {}, {}
+	local function add(entry)
+		local e = seen[entry.name]
+		if e then
+			if entry.group and e.group and e.group ~= entry.group
+				and not string.find(e.group, entry.group, 1, true) then
+				e.group = e.group .. "/" .. entry.group
+			end
+			if not e.icon and entry.icon then e.icon = entry.icon end
+		else
+			seen[entry.name] = entry
+			table.insert(out, entry)
+		end
+	end
+
+	if kind == "spell" then
+		local groups = AZS_GEN and AZS_GEN.spells
+		local token = P.CurrentClassToken()
+		local own = token and groups and groups[token]
+		if own then
+			local cname = P.CurrentClassName()
+			for _, s in ipairs(own) do
+				add({ kind = "spell", name = LStr(s.name), key = s.key, icon = s.icon,
+					group = cname, hex = P.ClassHex(token) })
+			end
+		elseif groups then
+			for tk, list in pairs(groups) do
+				for _, s in ipairs(list) do
+					add({ kind = "spell", name = LStr(s.name), key = s.key, icon = s.icon,
+						group = ClassName(tk), hex = P.ClassHex(tk) })
+				end
+			end
+		end
+	else
+		local function addList(list, group)
+			if not list then return end
+			for _, it in ipairs(list) do
+				add({ kind = "item", name = LStr(it.name), key = it.key, group = group, icon = it.icon })
+			end
+		end
+		if AZS_GEN then
+			addList(AZS_GEN.jewels, "饰品")
+			addList(AZS_GEN.amulets, "护符")
+		end
+		for name in pairs((BDPickerDB and BDPickerDB.seenItems) or {}) do
+			add({ kind = "item", name = name, group = "已出现" })
+		end
+	end
+
+	table.sort(out, function(a, b) return a.name < b.name end)
+	return out
+end
+
+function P.CatalogCat(cat)
+	if cat == "spell" or not cat then return P.Catalog("spell") end
+	local out, seen = {}, {}
+	local function add(name, icon, group, key, entry)
+		if not name or name == "" or seen[name] then return end
+		seen[name] = true
+		table.insert(out, { kind = "item", name = name, icon = icon, group = group, key = key,
+			cat = cat, spell = entry and entry.spell or nil, en = entry and entry.en or nil })
+	end
+
+	local entries = P.ItemEntries()
+	P.BuildItemIndex()
+	for _, e in ipairs(entries) do
+		if e.slot == cat then
+			if e.spell then
+				add(P.LegendName(e), e.icon, "传说护符", nil, e)
+			else
+				add((P.LStr and P.LStr(e.en)) or e.en, e.icon, P.CatLabel(cat), e.key, e)
+			end
+		end
+	end
+
+	local known = {}
+	for _, e in ipairs(entries) do
+		known[(P.LStr and P.LStr(e.en)) or e.en] = true
+		if e.spell then known[P.LegendName(e)] = true end
+	end
+	for name, slot in pairs((BDPickerDB and BDPickerDB.slotOf) or {}) do
+		if slot == cat and not known[name] and not P.ItemEntry(name) then
+			add(name, P.IconFor("item", name), "已出现")
+		end
+	end
+	table.sort(out, function(a, b) return tostring(a.name) < tostring(b.name) end)
+	return out
+end
+
+local function ParseLines(str)
+	local out = {}
+	for code, n in string.gmatch(tostring(str or ""), "(%a)(%d+)") do
+		table.insert(out, { code = code, n = tonumber(n) or 0 })
+	end
+	return out
+end
+
+local function LineText(l)
+	local label = P.LINE_CN[l.code] or l.code
+	if l.code == "c" then
+		return string.format("|cff66ccff%s-%d%%|r", label, l.n)
+	elseif l.code == "t" then
+		return string.format("|cff66ccff%s+%d|r", label, l.n)
+	end
+	return string.format("|cff66ccff%s+%d%%|r", label, l.n)
+end
+P.LineText = LineText
+
+local function BaseScoreSpell(card, db)
+	local score = db.rarity[tonumber(card.rarity) or 0] or 0
+	if tonumber(card.new) == 1 then score = score + db.newSpell end
+	for _, l in ipairs(card._lines or {}) do
+		local w = db.weights[l.code]
+		if w then score = score + w * l.n end
+	end
+	return score
+end
+
+local function BaseScoreItem(card, db)
+	local score = db.rarity[tonumber(card.rarity) or 0] or 0
+	local text = card.effect or ""
+	for word, w in pairs(db.avoid) do
+		if text:find(word, 1, true) then score = score + w end
+	end
+	local kws = {}
+	for word, w in pairs(db.keywords) do table.insert(kws, { word = word, w = w }) end
+	table.sort(kws, function(a, b) return #a.word > #b.word end)
+	for part in string.gmatch(text .. ",", "([^,]+)") do
+		local num = tonumber(string.match(part, "%d+%.?%d*")) or 1
+		if num > 300 then num = 300 end
+		local covered = {}
+		for _, kw in ipairs(kws) do
+			if part:find(kw.word, 1, true) then
+				local dup = false
+				for _, c in ipairs(covered) do
+					if string.find(c, kw.word, 1, true) then dup = true; break end
+				end
+				if not dup then
+					score = score + kw.w * num
+					table.insert(covered, kw.word)
+				end
+			end
+		end
+	end
+	return score
+end
+
+function P.KindOf(kind)
+	if kind == "jewel" or kind == "item" then return "item" end
+	if kind == "spell" then return "spell" end
+	return kind
+end
+
+local function AffixHit(kind, card, affix)
+	kind = P.KindOf(kind)
+	if affix == "不限" or affix == "" or not affix then return true end
+	if kind == "spell" then
+		for _, code in ipairs(P.AFFIX_LETTERS[affix] or {}) do
+			if card._letterSet and card._letterSet[code] then return true end
+		end
+		return false
+	end
+	local text = card._matchText or card.effect or ""
+	for _, word in ipairs(P.AFFIX_TEXT[affix] or { affix }) do
+		if string.find(text, word, 1, true) then return true end
+	end
+	return false
+end
+P.AffixHit = AffixHit
+
+function P.RuleBonus(kind, card)
+	kind = P.KindOf(kind)
+	local rules = BDPickerDB.rules
+	if not rules or #rules == 0 then return 0, nil end
+	local name = card._cname or card._name or ""
+	local text = card._matchText or ""
+	local cardR = tonumber(card.rarity) or 0
+
+	local total = P.RuleCount(kind)
+	local ord = 0
+	for i = 1, #rules do
+		local r = rules[i]
+		if type(r) == "table" and (r.name or r.lspell) and (r.kind == kind or r.kind == "any") then
+			ord = ord + 1
+
+			local picks = tonumber(r.picks) or 0
+			if picks > 0 and P.RulePicksUsed(r) >= picks then
+
+			else
+				local hit = false
+				if r.lspell then
+					hit = (card._lspell == r.lspell)
+				elseif r.name == P.WILD then
+					hit = true
+				elseif r.name and r.name ~= "" and name ~= "" then
+					if string.find(name, r.name, 1, true) then hit = true end
+				end
+				if not hit and not r.lspell and text ~= "" and kind == "item" and r.name and r.name ~= "" then
+					if string.find(text, r.name, 1, true) then hit = true end
+				end
+				if hit then
+					local rr = tonumber(r.rarity)
+					if rr == nil or rr < 0 then rr = nil end
+					if rr == nil or rr == cardR then
+						if AffixHit(kind, card, r.affix) then
+							return (total - ord + 1) * 10000, ord, r
+						end
+					end
+				end
+			end
+		end
+	end
+	return 0, nil
+end
+
+function P.RuleMatchesName(r, name)
+	if type(r) ~= "table" or not name then return false end
+	if r.name == name then return true end
+	if r.lspell and P.RuleDisplayName(r) == name then return true end
+	return false
+end
+
+function P.RulesForName(kind, name)
+	kind = P.KindOf(kind)
+	local out = {}
+	local rules = BDPickerDB and BDPickerDB.rules or {}
+	for i, r in ipairs(rules) do
+		if type(r) == "table" and (r.kind == kind or r.kind == "any") and P.RuleMatchesName(r, name) then
+			out[#out + 1] = { idx = i, rule = r }
+		end
+	end
+	return out
+end
+
+function P.RemoveRulesForName(kind, name)
+	local n = 0
+	local rules = BDPickerDB and BDPickerDB.rules or {}
+	for i = #rules, 1, -1 do
+		local r = rules[i]
+		if type(r) == "table" and (P.KindOf(r.kind) == P.KindOf(kind) or r.kind == "any") and
+			P.RuleMatchesName(r, name) then
+			table.remove(rules, i)
+			n = n + 1
+		end
+	end
+	if n > 0 then P.OnDBChanged() end
+	return n
+end
+
+function P.RuleText(r)
+	if type(r) ~= "table" then return "" end
+	local parts = {}
+	local kindTxt = (r.kind == "spell" and "技能") or (r.kind == "item" and "装备") or "全部"
+	table.insert(parts, kindTxt)
+	table.insert(parts, "“" .. P.RuleDisplayName(r) .. "”")
+	local rr = tonumber(r.rarity)
+	if rr and rr >= 0 then table.insert(parts, P.RARITY_CN[rr] or "?") end
+
+	local aff = r.affix
+	if aff and P.LINE_CN[aff] then aff = P.LINE_CN[aff] end
+	if aff and aff ~= "不限" then table.insert(parts, aff) end
+	local picks = tonumber(r.picks) or 0
+	if picks > 0 then table.insert(parts, "选 " .. picks .. " 次") end
+	return table.concat(parts, " · ")
+end
+
+P.CAP_FIELDS = {
+	{ k = "rank", label = "等级", unit = "" },
+	{ k = "dmg", label = "伤害", unit = "%" },
+	{ k = "area", label = "范围", unit = "%" },
+	{ k = "cd", label = "冷却", unit = "%" },
+	{ k = "absorb", label = "吸收", unit = "%" },
+	{ k = "crit", label = "暴击几率", unit = "%" },
+	{ k = "critdmg", label = "暴击伤害", unit = "%" },
+	{ k = "dur", label = "持续时间", unit = "%" },
+}
+
+P.CAP_BY_CODE = { d = "dmg", a = "area", c = "cd", b = "absorb", k = "crit", m = "critdmg", u = "dur" }
+
+P.CAP_CODES = {
+	dmg = { "d", "m" }, area = { "a" }, cd = { "c" }, absorb = { "b" },
+	crit = { "k" }, critdmg = { "m" }, dur = { "u" },
+}
+
+function P.CapAllowed(name)
+	local pool = P.KnownPool(name)
+	if not pool then return nil end
+	local out = { rank = true }
+	for fk, codes in pairs(P.CAP_CODES) do
+		for _, c in ipairs(codes) do
+			if pool[c] then out[fk] = true break end
+		end
+	end
+	return out
+end
+
+P.ITEM_CAP_FIELDS = {
+	{ k = "i_crit", label = "暴击几率", unit = "%", stat = "crit" },
+	{ k = "i_critd", label = "暴击伤害", unit = "%", stat = "critd" },
+	{ k = "i_dmg", label = "伤害", unit = "%", stat = "dmg" },
+	{ k = "i_area", label = "范围", unit = "%", stat = "area" },
+	{ k = "i_cd", label = "冷却时间", unit = "%", stat = "cdr" },
+	{ k = "i_hp", label = "最大生命值", unit = "%" },
+	{ k = "i_spd", label = "移动速度", unit = "%", stat = "spd" },
+	{ k = "i_armor", label = "护甲", unit = "%" },
+	{ k = "i_luck", label = "幸运", unit = "%", stat = "luck" },
+	{ k = "i_absorb", label = "吸收", unit = "%" },
+	{ k = "i_heal", label = "治疗", unit = "%" },
+	{ k = "i_dur", label = "持续时间", unit = "%" },
+	{ k = "i_gold", label = "金币", unit = "%", stat = "gold" },
+	{ k = "i_xp", label = "经验值", unit = "%", stat = "xp" },
+	{ k = "i_pick", label = "拾取范围", unit = "" },
+	{ k = "i_regen", label = "每秒生命值", unit = "" },
+}
+
+local ALL_CAP_FIELDS
+
+function P.AllCapFields()
+	if not ALL_CAP_FIELDS then
+		ALL_CAP_FIELDS = {}
+		for _, f in ipairs(P.CAP_FIELDS) do ALL_CAP_FIELDS[#ALL_CAP_FIELDS + 1] = f end
+		for _, f in ipairs(P.ITEM_CAP_FIELDS) do ALL_CAP_FIELDS[#ALL_CAP_FIELDS + 1] = f end
+	end
+	return ALL_CAP_FIELDS
+end
+
+local AFFIX_MASK = {
+	["伤害"] = { "暴击伤害" },
+	["范围"] = { "拾取范围" },
+}
+function P.NoteItemAffixes(name, text)
+	name = P.CapKey(name)
+	if not name or name == "" or not text or text == "" then return end
+	local db = BDPickerDB
+	if not db then return end
+	if type(db.itemAffixSeen) ~= "table" then db.itemAffixSeen = {} end
+	local set = db.itemAffixSeen[name]
+	if not set then set = {}; db.itemAffixSeen[name] = set end
+	local changed = false
+	for _, f in ipairs(P.ITEM_CAP_FIELDS) do
+		local probe = text
+		for _, longer in ipairs(AFFIX_MASK[f.label] or {}) do
+			probe = string.gsub(probe, longer, "")
+		end
+		if string.find(probe, f.label, 1, true) then
+			if not set[f.k] then set[f.k] = true; changed = true end
+		end
+	end
+	if changed and P.OnDBChanged then pcall(P.OnDBChanged) end
+end
+
+function P.ItemAffixSet(name)
+	name = P.CapKey(name)
+	local set = BDPickerDB and BDPickerDB.itemAffixSeen and BDPickerDB.itemAffixSeen[name]
+	if not set then return nil end
+	for _, v in pairs(set) do if v then return set end end
+	return nil
+end
+
+function P.RuneStat(stat)
+	if not stat or not AZS_RUNSTATS then return nil end
+	return tonumber(AZS_RUNSTATS[stat])
+end
+
+function P.CapFieldsForName(name)
+	name = P.CapKey(name)
+	local nm = tostring(name or "")
+	local db = BDPickerDB
+	if db and db.slotOf and db.slotOf[nm] then return P.ITEM_CAP_FIELDS end
+	if P.ItemKeyOf(nm) then return P.ITEM_CAP_FIELDS end
+	if db and db.itemAffixSeen and db.itemAffixSeen[nm] then return P.ITEM_CAP_FIELDS end
+	return P.CAP_FIELDS
+end
+
+function P.CapOf(name, key)
+	name = P.CapKey(name)
+	local c = BDPickerDB.caps[name]
+	if not c then return nil end
+	local v = tonumber(c[key])
+	if v and v > 0 then return v end
+	return nil
+end
+
+function P.SetCap(name, key, v)
+	name = P.CapKey(name)
+	local c = BDPickerDB.caps[name]
+	v = tonumber(v)
+	if not c then
+		if v == nil or v <= 0 then return end
+		c = {}
+		BDPickerDB.caps[name] = c
+	end
+	if v == nil or v <= 0 then
+		c[key] = nil
+	else
+		c[key] = v
+	end
+
+	do
+		local any = false
+		for _, f in ipairs(P.AllCapFields()) do
+			local x = tonumber(c[f.k])
+			if x and x > 0 then any = true break end
+		end
+		if not any then c.banish = nil end
+	end
+end
+
+function P.CapSummary(name)
+	name = P.CapKey(name)
+	local parts = {}
+	for _, f in ipairs(P.CapFieldsForName(name)) do
+		local v = P.CapOf(name, f.k)
+		if v then table.insert(parts, string.format("%s≤%d%s", f.label, v, f.unit)) end
+	end
+	if #parts == 0 then return "不限" end
+	if P.CapBanish(name) then parts[#parts + 1] = "放逐" end
+	return table.concat(parts, " ")
+end
+
+function P.HasCap(name)
+	name = P.CapKey(name)
+	local c = BDPickerDB and BDPickerDB.caps and BDPickerDB.caps[name]
+	if not c then return false end
+	for _, f in ipairs(P.CapFieldsForName(name)) do
+		local v = tonumber(c[f.k])
+		if v and v > 0 then return true end
+	end
+	return false
+end
+
+function P.CapBanish(name)
+	name = P.CapKey(name)
+	local c = BDPickerDB and BDPickerDB.caps and BDPickerDB.caps[name]
+	return (c and c.banish == true) or false
+end
+
+function P.SetCapBanish(name, on)
+	name = P.CapKey(name)
+	if not name then return false, "没有技能名" end
+	if on and not P.HasCap(name) then
+		return false, "先给这个技能填一个上限，才能开自动放逐"
+	end
+	local c = BDPickerDB.caps[name]
+	if not c then
+		if not on then return true end
+		c = {}
+		BDPickerDB.caps[name] = c
+	end
+	c.banish = on and true or nil
+	return true
+end
+
+local function CapUnit(f, v)
+	if f.unit == "%" then return string.format("%.1f%%", v) end
+	return string.format("%.1f", v)
+end
+
+local function CardValueFor(card, label)
+	local text = tostring((card and (card._matchText or card.effect)) or "")
+	if text == "" then return nil end
+	local at = string.find(text, label, 1, true)
+	if not at then return nil end
+	local seg = string.sub(text, at, at + 48)
+	local cut = string.find(seg, ",", 1, true)
+	if cut then seg = string.sub(seg, 1, cut - 1) end
+	local best
+	for num in string.gmatch(seg, "(%d+%.?%d*)") do
+		local v = tonumber(num)
+		if v and (not best or v > best) then best = v end
+	end
+	return best
+end
+
+function P.CardCapReason(kind, card)
+	if not card then return nil end
+	if kind ~= "spell" then
+
+		local name = card._cname or card._name or ""
+		for _, f in ipairs(P.ITEM_CAP_FIELDS) do
+			local cap = P.CapOf(name, f.k)
+			if cap then
+				local cur = f.stat and P.RuneStat(f.stat) or CardValueFor(card, f.label)
+				if cur and cur >= cap then
+					return string.format("%s 当前 %s，已到上限 %d%s", f.label, CapUnit(f, cur), cap, f.unit or "")
+				end
+			end
+		end
+		return nil
+	end
+	local name = card._cname or card._name or ""
+	local hasCap = false
+	for _, f in ipairs(P.CAP_FIELDS) do
+		if P.CapOf(name, f.k) then hasCap = true; break end
+	end
+	if not hasCap then return nil end
+
+	local maxRank = P.CapOf(name, "rank")
+	local rank = tonumber(card.rank)
+	if maxRank and rank and rank > maxRank then
+		return string.format("等级 %d 已到上限 %d", rank, maxRank)
+	end
+
+	local acc = BDPickerDB.acc[name] or {}
+	for _, l in ipairs(card._lines or {}) do
+		local key = P.CAP_BY_CODE[l.code]
+		local cap = key and P.CapOf(name, key)
+		if cap then
+			local cur = tonumber(acc[key]) or 0
+			if cur + (tonumber(l.n) or 0) > cap then
+				return string.format("%s 累计 %d%% + %d%% 超上限 %d%%",
+					(P.LINE_CN[l.code] or l.code), cur, l.n, cap)
+			end
+		end
+	end
+	return nil
+end
+
+function P.Accumulate(card)
+	if not card or not (card._cname or card._name) then return end
+	local nm = P.CapKey(card._cname or card._name)
+	local acc = BDPickerDB.acc[nm]
+	if not acc then acc = {}; BDPickerDB.acc[nm] = acc end
+	for _, l in ipairs(card._lines or {}) do
+		local key = P.CAP_BY_CODE[l.code]
+		if key then acc[key] = (acc[key] or 0) + (tonumber(l.n) or 0) end
+	end
+end
+
+function P.ResetAcc()
+	BDPickerDB.acc = {}
+end
+
+local tipFrame, tipBody
+
+local function EnsureTip()
+	if tipFrame then return tipFrame end
+	tipFrame = CreateFrame("Frame", "BDPickerTip", UIParent)
+	tipFrame:SetWidth(300)
+	tipFrame:SetHeight(60)
+	tipFrame:SetFrameStrata("TOOLTIP")
+	tipFrame:SetFrameLevel(1000)
+	tipFrame:EnableMouse(false)
+	tipFrame:SetClampedToScreen(true)
+	if tipFrame.SetBackdrop then
+
+		tipFrame:SetBackdrop({
+			bgFile = "Interface\\Buttons\\WHITE8X8",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			edgeSize = 12,
+			insets = { left = 3, right = 3, top = 3, bottom = 3 },
+		})
+		tipFrame:SetBackdropColor(0.06, 0.06, 0.065, 1)
+		tipFrame:SetBackdropBorderColor(0.62, 0.56, 0.46, 1)
+	end
+	tipBody = tipFrame:CreateFontString(nil, "OVERLAY")
+	do
+
+		local obj = _G["AzeriteFont11Outline"]
+		if obj then
+			tipBody:SetFontObject(obj)
+		else
+			local done = false
+			for _, path in ipairs({ "Fonts\\ARKai_T.ttf", "Fonts\\ARHei.ttf", "Fonts\\FRIZQT__.TTF" }) do
+				if not done then
+					local ok = pcall(function() tipBody:SetFont(path, 11, "OUTLINE") end)
+					if ok then done = true end
+				end
+			end
+			if not done then tipBody:SetFontObject(GameFontNormalSmall) end
+		end
+	end
+	tipBody:SetJustifyH("LEFT")
+	tipBody:SetJustifyV("TOP")
+	tipBody:SetPoint("TOPLEFT", tipFrame, "TOPLEFT", 10, -8)
+	tipBody:SetPoint("TOPRIGHT", tipFrame, "TOPRIGHT", -10, -8)
+	tipFrame:Hide()
+
+	if AZS_SetOnTopOfScreens then pcall(AZS_SetOnTopOfScreens, "BDPickerTip", true) end
+	return tipFrame
+end
+
+local function TipShow(owner, lines)
+	EnsureTip()
+	local out = {}
+	for _, l in ipairs(lines or {}) do
+		local text = l[1] or ""
+		local r, g, b = l[2], l[3], l[4]
+		if r then
+			out[#out + 1] = string.format("|cff%02x%02x%02x%s|r",
+				math.floor((r or 1) * 255), math.floor((g or 1) * 255), math.floor((b or 1) * 255), text)
+		else
+			out[#out + 1] = text
+		end
+	end
+	tipBody:SetText(table.concat(out, "\n"))
+
+	local width = 330
+	tipFrame:SetWidth(width)
+	local h = #out * 15 + 16
+	local ok, v = pcall(function() return tipBody:GetStringHeight() end)
+	if ok and v and v > 0 then h = v + 16 end
+	if h < 32 then h = 32 end
+	tipFrame:SetHeight(h)
+
+	local x, y = 0, 0
+	if GetCursorPosition then
+		local okc, cx, cy = pcall(GetCursorPosition)
+		if okc and cx and cy then
+			local s = 1
+			if UIParent and UIParent.GetEffectiveScale then
+				local ok2, sv = pcall(function() return UIParent:GetEffectiveScale() end)
+				if ok2 and sv and sv > 0 then s = sv end
+			end
+			x, y = cx / s, cy / s
+		end
+	end
+	tipFrame:ClearAllPoints()
+	local scrW = (UIParent and UIParent.GetWidth and UIParent:GetWidth()) or 1920
+	if x + width + 20 > scrW then
+		tipFrame:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", x - 14, y - 18)
+	else
+		tipFrame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x + 14, y - 18)
+	end
+	tipFrame:Show()
+end
+
+local function TipHide()
+	if tipFrame then tipFrame:Hide() end
+	if GameTooltip and type(GameTooltip.Hide) == "function" then pcall(GameTooltip.Hide, GameTooltip) end
+end
+P.TipShow, P.TipHide = TipShow, TipHide
+P.EnsureTip = EnsureTip
+
+function P.SpellKeyOf(name)
+	for _, s in ipairs(AZS_SPELLS or {}) do
+		local zh = (AZS_SpellName and AZS_SpellName(s.key)) or s.key
+		if zh == name or s.key == name then return s.key, s end
+	end
+	return nil
+end
+
+local function fmtNum(v)
+	if type(v) ~= "number" then return tostring(v) end
+	if v == math.floor(v) then return string.format("%d", v) end
+	return string.format("%.1f", v)
+end
+
+function P.SpellFactLines(name)
+	local out = {}
+	local key, s = P.SpellKeyOf(name)
+	if not key then return out end
+
+	local mech = ASAdvisorMechanics and ASAdvisorMechanics.spells and ASAdvisorMechanics.spells[key]
+	if mech then
+		local parts = {}
+		if mech.cooldown then parts[#parts + 1] = "冷却 " .. fmtNum(mech.cooldown) .. "s" end
+		if mech.hit and mech.hit > 0 then parts[#parts + 1] = "伤害 " .. fmtNum(mech.hit) end
+		if mech.radius then
+			parts[#parts + 1] = "范围 " .. fmtNum(mech.radius) .. "m"
+		elseif mech.range and mech.range > 0 then
+			parts[#parts + 1] = "距离 " .. fmtNum(mech.range) .. "m"
+		end
+		if mech.targets then parts[#parts + 1] = "×" .. tostring(mech.targets) end
+		local timed = mech.shapeData and mech.shapeData[mech.shape]
+		if timed and timed.secs then parts[#parts + 1] = "持续 " .. fmtNum(timed.secs) .. "s" end
+		if #parts > 0 then
+			out[#out + 1] = { "基础参数（未升级）：" .. table.concat(parts, " · "), 0.84, 0.74, 0.51 }
+		else
+			out[#out + 1] = { "基础参数：这张表里没有它的数据", 0.55, 0.55, 0.55 }
+		end
+	else
+		out[#out + 1] = { "基础参数：没读到静态法术表（不确定）", 0.55, 0.55, 0.55 }
+	end
+
+	do
+		local rank = tonumber(s and s.rank) or 0
+		local cdmax = tonumber(s and s.cdmax)
+		local head = string.format("当前数值：%d 级", rank)
+		if cdmax then head = head .. " · 冷却上限 " .. fmtNum(cdmax) .. "s" end
+		out[#out + 1] = { head, 0.55, 0.82, 0.14 }
+	end
+	local tip = AZS_SPELLTIPS and AZS_SPELLTIPS[key]
+	if tip and tip ~= "" then
+		for line in string.gmatch(tostring(tip) .. "\n", "(.-)\n") do
+			if line ~= "" then out[#out + 1] = { line, 0.78, 0.78, 0.78 } end
+		end
+	else
+		out[#out + 1] = { "当前数值：本局还没收到这个技能的实测文本", 0.55, 0.55, 0.55 }
+	end
+	return out
+end
+
+function P.WithSpellFacts(lines, name)
+	local facts = P.SpellFactLines(name)
+	if #facts == 0 then return lines end
+	for _, l in ipairs(facts) do lines[#lines + 1] = l end
+	return lines
+end
+
+local panel = CreateFrame("Frame", "BDPickerFrame", UIParent)
+local rows = {}
+local title, footer
+local MAX_ROWS = 4
+local MAX_LINES = 34
+
+local state = { kind = nil, cards = {}, hand = 0, waiting = nil, lastPick = nil, recent = {} }
+P.State = state
+
+local function ApplyFont(fs, size, flags)
+	local obj = _G["AzeriteFont" .. size .. "Outline"]
+	if obj then fs:SetFontObject(obj); return end
+	for _, path in ipairs({ "Fonts\\ARKai_T.ttf", "Fonts\\ARHei.ttf", "Fonts\\FRIZQT__.TTF" }) do
+		local ok = pcall(function() fs:SetFont(path, size, flags or "") end)
+		if ok then return end
+	end
+	fs:SetFontObject(GameFontNormalSmall)
+end
+P.ApplyFont = ApplyFont
+
+local PANEL_W = 376
+local TITLE_Y = -6
+local CARD_Y = -30
+local ROW_H = 36
+local MAX_ROW_H = 46
+local MIN_ROW_H = 16
+local BAR_H = 18
+
+local PROTECT_H = -CARD_Y + 4 * MIN_ROW_H + BAR_H
+
+local function ToTopLeft(pt, x, y, w, h, s)
+	pt = pt or "BOTTOMLEFT"
+	x, y, s = tonumber(x) or 0, tonumber(y) or 0, tonumber(s) or 1
+	w, h = tonumber(w) or 0, tonumber(h) or 0
+	if pt == "TOPLEFT" then return x, y end
+	if pt == "TOPRIGHT" then return x - w * s, y end
+	if pt == "BOTTOMLEFT" then return x, y + h * s end
+	if pt == "BOTTOMRIGHT" then return x - w * s, y + h * s end
+	if pt == "CENTER" then return x - w * s * 0.5, y + h * s * 0.5 end
+	return x, y
+end
+P.ToTopLeft = ToTopLeft
+
+local CHIPS = {
+	{ key = "autoSpell", label = "技能" },
+	{ key = "autoItem", label = "装备" },
+	{ key = "autoReroll", label = "刷新" },
+	{ key = "autoSkip", label = "跳过" },
+	{ key = "autoBanish", label = "放逐" },
+}
+local CHIP_W, CHIP_GAP = 50, 2
+local HEAD_BTN_W = 76
+local chips = {}
+
+local CHIP_TIPS = {
+	autoSpell = "自动选技能：升级界面出技能卡时自动选建议那张",
+	autoItem = "自动选装备：宝藏界面出装备卡时自动选建议那张",
+	autoReroll = "自动刷新：这手牌没有优先项时自动重新抽取",
+	autoSkip = "自动跳过：刷新用不了（次数/金币不够）时自动跳过",
+	["autoBanish"] = "自动放逐：给了目标上限（并在上限面板里勾了放逐）的技能/物品，达到目标后自动放逐",
+}
+
+local function LayoutChips()
+	local n = #CHIPS
+	local gap = 2
+	local w = (panel:GetWidth() or PANEL_W)
+	local avail = w * 0.55 - 6 - HEAD_BTN_W - (n - 1) * gap
+	local cw = math.floor(avail / n)
+	if cw < 30 then cw = 30 elseif cw > 50 then cw = 50 end
+	for i, b in ipairs(chips) do
+		b:SetWidth(cw)
+		b:ClearAllPoints()
+		b:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -6 - HEAD_BTN_W - (n - i) * (cw + gap), TITLE_Y)
+	end
+end
+P.LayoutChips = LayoutChips
+
+local function MakeChip(spec, idx)
+	local b = CreateFrame("Button", nil, panel)
+	b:SetWidth(CHIP_W)
+	b:SetHeight(15)
+	b:SetFrameLevel((panel:GetFrameLevel() or 0) + 6)
+
+	b:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -6 - (#CHIPS - idx) * (CHIP_W + CHIP_GAP), TITLE_Y)
+	b.bg = b:CreateTexture(nil, "BACKGROUND")
+	b.bg:SetAllPoints(b)
+	b.bg:SetTexture(1, 1, 1, 0.09)
+	b.text = b:CreateFontString(nil, "OVERLAY")
+	ApplyFont(b.text, 10, "OUTLINE")
+	b.text:SetAllPoints(b)
+	b.text:SetJustifyH("CENTER")
+	b._key, b._label = spec.key, spec.label
+	b:SetScript("OnClick", function()
+		BDPickerDB[spec.key] = not BDPickerDB[spec.key]
+		P.Log("主窗口切换 %s = %s", spec.key, tostring(BDPickerDB[spec.key]))
+		P.RefreshPanel()
+		if P.Settings and P.Settings.Refresh then pcall(P.Settings.Refresh) end
+	end)
+	b:SetScript("OnEnter", function(self)
+		self.bg:SetTexture(1, 1, 1, 0.2)
+		TipShow(self, {
+			{ spec.label .. "：点一下切换", 1, 1, 1 },
+			{ CHIP_TIPS[spec.key] or "", 0.7, 0.7, 0.7 },
+		})
+	end)
+	b:SetScript("OnLeave", function(self)
+		self.bg:SetTexture(1, 1, 1, 0.09)
+		TipHide()
+	end)
+	chips[#chips + 1] = b
+	return b
+end
+
+local function BuildUI()
+	do
+
+		local w = tonumber(BDPickerDB.panelW) or PANEL_W
+		if w < 300 then w = 300 elseif w > 640 then w = 640 end
+		panel:SetWidth(w)
+		if panel.SetResizable then panel:SetResizable(true) end
+
+		if panel.SetMinResize then
+			panel:SetMinResize(300, 40)
+			panel:SetMaxResize(640, 600)
+		end
+
+		local s = tonumber(BDPickerDB.panelScale) or 1
+		if s < 0.7 then s = 0.7 elseif s > 1.8 then s = 1.8 end
+		panel:SetScale(s)
+	end
+
+	panel:SetFrameStrata("DIALOG")
+	panel:SetFrameLevel(30)
+	if panel.SetBackdrop then
+
+		panel:SetBackdrop({
+			bgFile = "Interface\\Buttons\\WHITE8X8",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			edgeSize = 10,
+			insets = { left = 2, right = 2, top = 2, bottom = 2 },
+		})
+		panel:SetBackdropColor(0.035, 0.035, 0.04, 0.94)
+		panel:SetBackdropBorderColor(0.61, 0.55, 0.46, 1)
+	end
+	panel:SetMovable(true)
+	panel:EnableMouse(true)
+	panel:SetClampedToScreen(true)
+	panel:RegisterForDrag("LeftButton")
+	panel:SetScript("OnDragStart", function(self) self:StartMoving() end)
+	panel:SetScript("OnDragStop", function(self)
+		self:StopMovingOrSizing()
+
+		local pt, _, rel, x, y = self:GetPoint(1)
+		if pt then
+			BDPickerDB.pos, BDPickerDB.rel = pt, rel
+			BDPickerDB.x, BDPickerDB.y = x, y
+		end
+	end)
+	do
+		local db = BDPickerDB
+		local pt = db.pos or "TOPLEFT"
+
+		local rel = db.rel or pt
+		local x, y = db.x, db.y
+		if not x or not y then x, y = 40, -60 end
+		panel:SetPoint(pt, UIParent, rel, x, y)
+	end
+
+	title = panel:CreateFontString(nil, "OVERLAY")
+	ApplyFont(title, 12, "OUTLINE")
+	title:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, TITLE_Y + 1)
+	title:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -118, TITLE_Y + 1)
+	title:SetWordWrap(false)
+	title:SetJustifyH("LEFT")
+	title:SetText("|cff00ff88BD Picker|r")
+
+	local accent = panel:CreateTexture(nil, "ARTWORK")
+	accent:SetTexture(0.61, 0.55, 0.46, 0.8)
+	accent:SetPoint("TOPLEFT", panel, "TOPLEFT", 6, -22)
+	accent:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -6, -22)
+	accent:SetHeight(1)
+
+	for i, spec in ipairs(CHIPS) do MakeChip(spec, i) end
+
+	local function MakeHeaderBtn(label, rightX, tip, onClick)
+		local b = CreateFrame("Button", nil, panel)
+		b:SetWidth(34)
+		b:SetHeight(15)
+		b:SetFrameLevel((panel:GetFrameLevel() or 0) + 8)
+		b:SetPoint("TOPRIGHT", panel, "TOPRIGHT", rightX, TITLE_Y)
+		b.bg = b:CreateTexture(nil, "BACKGROUND")
+		b.bg:SetAllPoints(b)
+		b.bg:SetTexture(1, 1, 1, 0.10)
+		b.text = b:CreateFontString(nil, "OVERLAY")
+		ApplyFont(b.text, 10, "OUTLINE")
+		b.text:SetAllPoints(b)
+		b.text:SetJustifyH("CENTER")
+		b.text:SetText(label)
+		b:SetScript("OnClick", onClick)
+		b:SetScript("OnEnter", function(self)
+			self.bg:SetTexture(1, 1, 1, 0.26)
+			TipShow(self, { { tip, 1, 1, 1 } })
+		end)
+		b:SetScript("OnLeave", function(self)
+			self.bg:SetTexture(1, 1, 1, 0.10)
+			TipHide()
+		end)
+		return b
+	end
+
+	local closeBtn = MakeHeaderBtn("关闭", -6, "关闭主窗口：之后用 /bdp show 再打开", function()
+		BDPickerDB.show = false
+		BDPickerDB.collapsed = nil
+		if panel then panel._collapsed = nil end
+		P.Log("主窗口关闭")
+		P.RefreshPanel()
+		if P.Settings and P.Settings.Refresh then pcall(P.Settings.Refresh) end
+	end)
+	local minBtn = MakeHeaderBtn("最小", -42, "最小化 / 展开：只留标题栏和这一排开关", function()
+		P.ToggleCollapse()
+	end)
+	panel._closeBtn, panel._minBtn = closeBtn, minBtn
+
+	local function MakeRow(i)
+		local r = CreateFrame("Frame", nil, panel)
+		r:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, CARD_Y - (i - 1) * ROW_H)
+		r:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -4, CARD_Y - (i - 1) * ROW_H)
+		r:SetHeight(34)
+		r:EnableMouse(true)
+		r:SetFrameLevel((panel:GetFrameLevel() or 0) + 3)
+		r.bg = r:CreateTexture(nil, "BACKGROUND")
+		r.bg:SetAllPoints(r)
+		r.bg:SetTexture(1, 1, 1, 0.05)
+		r.icon = r:CreateTexture(nil, "ARTWORK")
+		r.icon:SetWidth(28)
+		r.icon:SetHeight(28)
+		r.icon:SetPoint("TOPLEFT", r, "TOPLEFT", 3, -3)
+		r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+		r.icon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
+		r.mark = r:CreateTexture(nil, "OVERLAY")
+		r.mark:SetWidth(3)
+		r.mark:SetHeight(28)
+		r.mark:SetPoint("TOPLEFT", r, "TOPLEFT", 0, -3)
+		r.mark:SetTexture(0.3, 1, 0.3, 1)
+		r.mark:Hide()
+		r.text = r:CreateFontString(nil, "OVERLAY")
+		ApplyFont(r.text, 11)
+		r.text:SetPoint("TOPLEFT", r, "TOPLEFT", 36, -4)
+		r.text:SetPoint("TOPRIGHT", r, "TOPRIGHT", -54, -4)
+		r.text:SetJustifyH("LEFT")
+		r.text:SetJustifyV("TOP")
+		r.text:SetHeight(30)
+		r.score = r:CreateFontString(nil, "OVERLAY")
+		ApplyFont(r.score, 12, "OUTLINE")
+		r.score:SetPoint("TOPRIGHT", r, "TOPRIGHT", -6, -6)
+		r.score:SetJustifyH("RIGHT")
+		r:SetScript("OnEnter", function(self)
+			self.bg:SetTexture(1, 1, 1, 0.13)
+			local card = self._card
+			if not card then return end
+			local lines = {}
+			local rar = P.RARITY_CN[tonumber(card.rarity) or 0] or "?"
+			table.insert(lines, { string.format("%s  %s", rar, card._name or "?"), 1, 1, 1 })
+			if state.kind == "jewel" then
+				table.insert(lines, { card._desc or "", 0.75, 0.75, 0.75 })
+			else
+				for _, l in ipairs(card._lines or {}) do
+					local txt = (P.LINE_CN[l.code] or l.code) .. (l.code == "c" and (" -" .. l.n .. "%") or (" +" .. l.n))
+					table.insert(lines, { txt, 0.75, 0.75, 0.75 })
+				end
+			end
+			table.insert(lines, { string.format("综合评分 %d", math.floor((card._score or 0) + 0.5)), 1, 0.85, 0.4 })
+			if card._rule then
+				table.insert(lines, { string.format("命中第 %d 条优先级规则", card._rule), 0.5, 0.8, 1 })
+			end
+			if self._best then table.insert(lines, { "→ 自动选择就是这一张", 0.35, 1, 0.35 }) end
+			if card._capped then
+				table.insert(lines, { "|cffff5555封顶：|r" .. card._capped, 1, 0.45, 0.45 })
+				table.insert(lines, { "目标：" .. P.CapSummary(card._name or ""), 0.6, 0.6, 0.6 })
+			end
+			TipShow(self, lines)
+		end)
+		r:SetScript("OnLeave", function(self)
+			self.bg:SetTexture(1, 1, 1, self._best and 0.14 or 0.05)
+			TipHide()
+		end)
+		rows[i] = r
+		return r
+	end
+
+	function P.EnsureRows(n)
+		if not n or n < MAX_ROWS then n = MAX_ROWS end
+		if n > MAX_LINES then n = MAX_LINES end
+		local i = #rows + 1
+		while i <= n do MakeRow(i); i = i + 1 end
+	end
+	for i = 1, MAX_ROWS do MakeRow(i) end
+
+	footer = panel:CreateFontString(nil, "OVERLAY")
+	ApplyFont(footer, 10)
+	footer:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 10, 5)
+	footer:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -64, 5)
+	footer:SetJustifyH("LEFT")
+	footer:SetJustifyV("MIDDLE")
+	footer:SetHeight(12)
+	footer:SetWordWrap(false)
+
+	if AZS_SetOnTopOfScreens then AZS_SetOnTopOfScreens("BDPickerFrame", true) end
+	if BDPickerDB.collapsed then panel._collapsed = true end
+
+	local gear = CreateFrame("Button", nil, panel)
+	gear:SetFrameLevel((panel:GetFrameLevel() or 0) + 5)
+	gear:SetWidth(52)
+	gear:SetHeight(14)
+	gear:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -6, 3)
+	gear.text = gear:CreateFontString(nil, "OVERLAY")
+	ApplyFont(gear.text, 10, "OUTLINE")
+	gear.text:SetPoint("CENTER", gear, "CENTER", 0, 0)
+	gear.text:SetText("|cff66ccff设置|r")
+	gear:SetScript("OnClick", function() if P.OpenSettings then P.OpenSettings() end end)
+
+	local grip = CreateFrame("Button", nil, panel)
+	grip:SetWidth(18)
+	grip:SetHeight(18)
+	grip:SetFrameLevel((panel:GetFrameLevel() or 0) + 9)
+	grip:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -2, 2)
+	for i = 1, 2 do
+		local len = i * 5
+		local hline = grip:CreateTexture(nil, "OVERLAY")
+		hline:SetTexture(0.75, 0.75, 0.75, 0.8)
+		hline:SetWidth(len)
+		hline:SetHeight(1)
+		hline:SetPoint("BOTTOMRIGHT", grip, "BOTTOMRIGHT", -2, 2 + i * 4)
+		local vline = grip:CreateTexture(nil, "OVERLAY")
+		vline:SetTexture(0.75, 0.75, 0.75, 0.8)
+		vline:SetWidth(1)
+		vline:SetHeight(len)
+		vline:SetPoint("BOTTOMRIGHT", grip, "BOTTOMRIGHT", -2 - i * 4, 2)
+	end
+
+	panel._gear, panel._grip = gear, grip
+	grip:SetScript("OnMouseDown", function(_, button)
+		if button and button ~= "LeftButton" then return end
+		panel._sizing = true
+		if panel.StartSizing then panel:StartSizing("BOTTOMRIGHT") end
+	end)
+	grip:SetScript("OnMouseUp", function()
+		pcall(function() panel:StopMovingOrSizing() end)
+		panel._sizing = false
+		BDPickerDB.panelW = math.floor((panel:GetWidth() or PANEL_W) + 0.5)
+		BDPickerDB.panelH = math.floor((panel:GetHeight() or 60) + 0.5)
+		P.Log("主窗尺寸 %dx%d", BDPickerDB.panelW, BDPickerDB.panelH)
+		P.RefreshPanel()
+	end)
+	grip:SetScript("OnHide", function()
+		panel._sizing = false
+		pcall(function() panel:StopMovingOrSizing() end)
+	end)
+gear:SetScript("OnEnter", function()
+		TipShow(gear, { { "打开 BD Picker 设置面板", 1, 1, 1 } })
+	end)
+	gear:SetScript("OnLeave", function() TipHide() end)
+
+	panel:EnableMouseWheel(true)
+	panel:SetScript("OnMouseWheel", function(_, delta)
+		if not state or #state.cards > 0 then return end
+		local src = (state.chat and #state.chat > 0) and state.chat or (state.recent or {})
+		local n = #src
+		local cap = math.max(1, panel._fitRows or MAX_ROWS)
+		if n <= cap then return end
+		local off = tonumber(state.chatOffset) or 0
+		if (delta or 0) > 0 then off = off + 1 else off = off - 1 end
+		if off < 0 then off = 0 end
+		if off > n - cap then off = n - cap end
+		state.chatOffset = off
+		P.RefreshPanel()
+	end)
+
+	panel:SetScript("OnUpdate", function()
+		P.beatD = (P.beatD or 0) + 1
+		pcall(P.TryAutoPick, "panel")
+		if P.UpdateOverlay then pcall(P.UpdateOverlay) end
+	end)
+end
+
+local function RarityTag(r)
+	r = tonumber(r) or 0
+	return string.format("|c%s%s|r", P.RARITY_COLOR[r] or "ffffffff", P.RARITY_CN[r] or "?")
+end
+P.RarityTag = RarityTag
+
+local rowFontSize = {}
+
+local function RowInset(r, idle)
+	r.text:ClearAllPoints()
+	if idle then
+		r.text:SetPoint("TOPLEFT", r, "TOPLEFT", 8, -3)
+		r.text:SetPoint("TOPRIGHT", r, "TOPRIGHT", -6, -3)
+
+		r.text:SetWordWrap(false)
+	else
+		local icon = math.min((r._rh or 34) - 6, 28)
+		if icon < 12 then icon = 12 end
+		r.text:SetPoint("TOPLEFT", r, "TOPLEFT", icon + 6, -3)
+		r.text:SetPoint("TOPRIGHT", r, "TOPRIGHT", -52, -3)
+		r.text:SetWordWrap(true)
+	end
+end
+P.RowInset = RowInset
+
+local function LayoutRows(rowH, shown, fontSize)
+	for i = 1, #rows do
+		local r = rows[i]
+		if not r then break end
+		r._clipped = (shown and i > shown) or nil
+		r:ClearAllPoints()
+		r:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, CARD_Y - (i - 1) * rowH)
+		r:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -4, CARD_Y - (i - 1) * rowH)
+		r:SetHeight(rowH - 2)
+		local icon = math.min(rowH - 6, 28)
+		if icon < 12 then icon = 12 end
+		r.icon:SetWidth(icon)
+		r.icon:SetHeight(icon)
+		r.icon:ClearAllPoints()
+		r.icon:SetPoint("TOPLEFT", r, "TOPLEFT", 3, -3)
+		r.mark:ClearAllPoints()
+		r.mark:SetPoint("TOPLEFT", r, "TOPLEFT", 0, -2)
+		r.mark:SetHeight(rowH - 4)
+
+		local fs = tonumber(fontSize) or (rowH >= 30 and 11 or (rowH >= 24 and 10 or 9))
+		if rowFontSize[i] ~= fs then
+			rowFontSize[i] = fs
+			ApplyFont(r.text, fs)
+			ApplyFont(r.score, fs + 1, "OUTLINE")
+		end
+		r.text:ClearAllPoints()
+		r.text:SetPoint("TOPLEFT", r, "TOPLEFT", icon + 6, -3)
+		r.text:SetPoint("TOPRIGHT", r, "TOPRIGHT", -52, -3)
+		r.text:SetHeight(rowH - 4)
+		r.score:ClearAllPoints()
+		r.score:SetPoint("TOPRIGHT", r, "TOPRIGHT", -6, -5)
+		r._rh = rowH
+	end
+end
+
+function P.ToggleCollapse()
+	if not panel then return end
+	panel._collapsed = not panel._collapsed
+	BDPickerDB.collapsed = panel._collapsed and true or nil
+	P.Log("主窗口 collapsed = %s", tostring(panel._collapsed))
+	P.RefreshPanel()
+end
+
+function P.RefreshPanel()
+	if not panel then return end
+	P.lastHand, P.lastKind = state.cards, state.kind
+	if not BDPickerDB.show then panel:Hide(); return end
+	panel:Show()
+
+	if P.LayoutChips then pcall(P.LayoutChips) end
+	local isItem = state.kind == "jewel"
+	local modeText = isItem and "物品" or (state.kind and "技能" or "待命")
+	title:SetText("|cff00ff88BD Picker|r |cff8d8878" .. modeText .. "|r")
+
+	for _, chip in ipairs(chips) do
+		local on = BDPickerDB[chip._key]
+		chip.text:SetText(string.format("%s |c%s%s|r", chip._label,
+			on and "ff44ff44" or "ff888888", on and "开" or "关"))
+		chip.bg:SetTexture(on and 0.08 or 0.05, on and 0.4 or 0.05, on and 0.16 or 0.05, 0.9)
+	end
+
+	if panel._minBtn then panel._minBtn.text:SetText(panel._collapsed and "展开" or "最小") end
+	if panel._collapsed then
+		panel:SetHeight(24)
+		footer:Hide()
+		for i = 1, #rows do rows[i]:Hide() end
+		if panel._gear then panel._gear:Hide() end
+		if panel._grip then panel._grip:Hide() end
+		return
+	end
+	if panel._gear then panel._gear:Show() end
+	if panel._grip then panel._grip:Show() end
+
+	local needH = -CARD_Y + 4 * ROW_H + BAR_H
+	local keep = tonumber(BDPickerDB.panelH)
+	local h
+	if panel._sizing then
+		h = panel:GetHeight() or needH
+	else
+		h = keep or needH
+	end
+	if h < 44 then h = 44 end
+	panel:SetHeight(h)
+
+	local avail = h + CARD_Y - BAR_H
+	local want = tonumber(BDPickerDB.panelFont) or 11
+	if want < 8 then want = 8 elseif want > 16 then want = 16 end
+
+	local font = want
+	while font > 8 and (font * 2 + 8) * 4 > avail do font = font - 1 end
+	local rowH = font * 2 + 8
+	if rowH > MAX_ROW_H + 6 then rowH = MAX_ROW_H + 6 end
+	if rowH < MIN_ROW_H then rowH = MIN_ROW_H end
+
+	local shown = math.floor(avail / rowH)
+	if avail < MIN_ROW_H * 4 then
+		shown = math.max(0, math.floor(avail / MIN_ROW_H))
+	end
+	if shown > MAX_LINES then shown = MAX_LINES end
+	if P.EnsureRows then P.EnsureRows(math.max(shown, MAX_ROWS)) end
+	panel._fitRows = math.max(shown, 1)
+	LayoutRows(rowH, shown, font)
+
+	local idleLines = {}
+	if #state.cards == 0 then
+		local src = (state.chat and #state.chat > 0) and state.chat or (state.recent or {})
+		local n = #src
+		local cap = math.max(1, shown or MAX_ROWS)
+
+		local off = tonumber(state.chatOffset) or 0
+		if off > n - cap then off = n - cap end
+		if off < 0 then off = 0 end
+		state.chatOffset = off
+		local last = n - off
+		local from = math.max(1, last - cap + 1)
+		for k = from, last do idleLines[#idleLines + 1] = src[k] end
+	end
+
+	local best, bestScore = nil, -1e9
+	for i, card in ipairs(state.cards) do
+		if (card._score or 0) > bestScore then best, bestScore = i, card._score end
+	end
+
+	if state.plan and state.plan.pickIdx then best = state.plan.pickIdx end
+
+	for i = 1, #rows do
+		local r = rows[i]
+		local card = ((i <= MAX_ROWS) and not r._clipped) and state.cards[i] or nil
+		if card then
+
+			local rcol = P.RARITY_COLOR[tonumber(card.rarity) or 0] or "ffffffff"
+			local head = string.format("%d  %s |c%s%s|r", i, RarityTag(card.rarity), rcol, card._name or "?")
+			if not isItem then
+				if tonumber(card.new) == 1 then
+					head = head .. " |cff44ff44新|r"
+				else
+					head = head .. string.format(" |cff999999%d»%d|r", (tonumber(card.rank) or 1) - 1, tonumber(card.rank) or 1)
+				end
+			end
+			if card._rule then head = head .. string.format(" |cff66ccff规则%d|r", card._rule) end
+			if card._capped then head = head .. " |cffff5555封顶|r" end
+			local body
+			if isItem then
+				body = card._desc or ""
+			else
+				local parts = {}
+				for _, l in ipairs(card._lines or {}) do table.insert(parts, LineText(l)) end
+				body = table.concat(parts, "  ")
+			end
+			if i == best then head = "|cff44ff44▶|r " .. head end
+			RowInset(r, false)
+			r.text:SetText(head .. "\n" .. body)
+			r.score:SetText(string.format("%d", math.floor((card._score or 0) + 0.5)))
+			r.score:SetTextColor(0.9, 0.85, 0.5)
+			r.bg:SetTexture(1, 1, 1, i == best and 0.14 or 0.05)
+			r.icon:SetTexture(P.IconPath(P.IconFor(isItem and "item" or "spell", card._name)))
+			r.icon:Show()
+			r.mark:Show()
+			if i == best then r.mark:SetTexture(0.3, 1, 0.3, 1) else r.mark:SetTexture(0.45, 0.45, 0.45, 1) end
+			r._card, r._best = card, (i == best)
+			r:Show()
+		elseif #state.cards == 0 and idleLines[i] and not r._clipped then
+
+			RowInset(r, true)
+			r.text:SetText(idleLines[i])
+			r.score:SetText("")
+			r.icon:Hide()
+			r.mark:Hide()
+			r.bg:SetTexture(1, 1, 1, 0.035)
+			r._card, r._best = nil, nil
+			r:Show()
+		else
+			r.text:SetText("")
+			r.score:SetText("")
+			r._card, r._best = nil, nil
+			r:Hide()
+		end
+	end
+
+	if #state.cards > 0 then
+		local txt = string.format("|cff888888建议|r |cff44ff44#%d|r", best or 0)
+		if state.plan and state.plan.fallback and not state.plan.fallbackAuto then
+
+			txt = txt .. "  |cff888888（综合评分·不自动）|r"
+		end
+		if state.lastPick then txt = txt .. "  |cff888888上次: |r" .. state.lastPick end
+		footer:SetText(txt)
+	else
+
+		local off = tonumber(state.chatOffset) or 0
+		if off > 0 then
+			footer:SetText(string.format("|cff888888等待卡片…（已上翻 %d 行）|r", off))
+		else
+			footer:SetText("|cff888888等待卡片…|r")
+		end
+	end
+end
+
+local function ScoreHand(kind, list)
+	local db = BDPickerDB
+	for _, card in ipairs(list) do
+		local base = (kind == "jewel") and BaseScoreItem(card, db) or BaseScoreSpell(card, db)
+		local bonus, ruleIdx, ruleObj = P.RuleBonus(kind, card)
+		card._base = base
+		card._score = base + bonus
+		card._rule = ruleIdx
+		card._ruleObj = ruleObj
+
+		if kind == "jewel" then
+			local blocked, worn, wp, cp = P.AmuletBlock(card)
+			if blocked then
+				card._noReplace = true
+				card._blockWorn, card._blockWornPos, card._blockMyPos = worn, wp, cp
+			end
+		end
+	end
+	return list
+end
+
+local function BestIndex()
+	local best, bestScore = nil, -1e9
+	for i, card in ipairs(state.cards) do
+		if (card._score or 0) > bestScore then best, bestScore = i, card._score end
+	end
+	return best, bestScore
+end
+P.BestIndex = BestIndex
+
+local function OnCards(msg)
+	state.hand = state.hand + 1
+	state.waiting = nil
+	local f = (AZS_Fields and AZS_Fields(msg)) or {}
+	local payload = string.match(msg, ";c=(.*)$") or ""
+
+	local kind = f.kind
+	if kind ~= "jewel" and kind ~= "spell" then
+		kind = string.find(payload, "~", 1, true) and "jewel" or "spell"
+	end
+	state.kind = kind
+	state.kindRaw = f.kind
+
+	state.bn = tonumber(f.bn) or 0
+	state.gold = tonumber(f.gold)
+	if state.lastAction ~= "reroll" then state.rerollChain = 0 end
+	state.cards = {}
+
+	if kind == "jewel" then
+		local names = { "mode", "rarity", "icon", "name", "effect", "detail", "note", "slot" }
+		for entry in string.gmatch(payload, "[^/]+") do
+			local row, i = {}, 1
+			for v in string.gmatch(entry .. "~", "([^~]*)~") do
+				if names[i] then
+					row[names[i]] = (names[i] == "rarity") and (tonumber(v) or 0) or v
+				end
+				i = i + 1
+			end
+			if row.name then
+				local parts = {}
+				for part in string.gmatch((row.effect or "") .. ",", "([^,]+)") do
+					local clean = string.gsub(part, "^%s+", "")
+					clean = string.gsub(clean, "%s+$", "")
+					if clean ~= "" then table.insert(parts, clean) end
+				end
+				local desc = table.concat(parts, " · ")
+				local MODE_CN = { amulet = "新护符", empower = "强化", grow = "强化", gold = "金币", new = "新增" }
+				if row.mode and MODE_CN[row.mode] then
+					desc = "|cff999999" .. MODE_CN[row.mode] .. "|r " .. desc
+				end
+				row._desc = desc
+				row._name = row.name
+				row._cname = row.name
+				row._matchText = (row.effect or "") .. "," .. (row.detail or "")
+
+				local okE, e = pcall(P.ItemEntry, row.name)
+				if okE and e and e.spell then
+					row._lspell, row._item = e.spell, e
+					row._shown = row.name
+					P.LearnLegendBase(e.spell, row.name)
+					row._cname = P.LegendName(e)
+					row._name = row._cname
+					if not row.icon or row.icon == "" then row.icon = e.icon end
+					if e.slot then P.NoteSlot(row._cname, e.slot) end
+				elseif okE and e then
+					row._item = e
+					row._cname = (P.LStr and P.LStr(e.en)) or row.name
+				end
+
+				P.NoteItemAffixes(row._cname, row._matchText)
+
+				P.NoteSlot(row._cname, row.slot)
+				if not BDPickerDB.seenItems[row._cname] then
+					BDPickerDB.seenItems[row._cname] = true
+				end
+				table.insert(state.cards, row)
+			end
+		end
+	else
+		local list = AZS_List and AZS_List((string.gsub(payload, "/", ";")),
+			{ "key", "spell", "rank", "rarity", "new", "lines" }) or {}
+		for _, row in ipairs(list) do
+			local id = tonumber(row.spell)
+			row._name = (id and AZS_SpellName and AZS_SpellName(id)) or row.key or "?"
+			row._cname = row._name
+			row._lines = ParseLines(row.lines)
+			local set = {}
+			for _, l in ipairs(row._lines) do set[l.code] = true end
+			row._letterSet = set
+			row._matchText = ""
+			RecordPool(row._name, row._lines)
+			table.insert(state.cards, row)
+		end
+	end
+
+	ScoreHand(state.kind, state.cards)
+
+	for i, card in ipairs(state.cards) do
+		local reason = P.CardCapReason(state.kind, card)
+		if reason then card._capped = reason end
+	end
+
+	P.RefreshPanel()
+	P.Plan()
+	if P.UpdateOverlay then pcall(P.UpdateOverlay) end
+end
+
+function P.Rescore()
+	if not state or not state.cards or #state.cards == 0 then return false end
+	for _, card in ipairs(state.cards) do
+		card._noReplace, card._blockWorn, card._blockWornPos, card._blockMyPos = nil, nil, nil, nil
+	end
+	ScoreHand(state.kind, state.cards)
+	for i, card in ipairs(state.cards) do
+		card._capped = P.CardCapReason(state.kind, card)
+	end
+	P.RefreshPanel()
+	P.Plan(true)
+	if P.UpdateOverlay then pcall(P.UpdateOverlay) end
+	return true
+end
+
+local function TrayUsable(name)
+	local b = _G[name]
+	if not b then return true, "没有这个按钮" end
+	local ok, off = pcall(function() return b.off end)
+	if ok and off then return false, "游戏里按钮置灰（off）" end
+	local ok2, shown = pcall(function() return b:IsShown() end)
+	if ok2 and shown == false then return false, "游戏里按钮已隐藏" end
+	return true, nil
+end
+P.TrayUsable = TrayUsable
+
+function P.CanReroll()
+	local f = AZS_CARDS or {}
+	local usable, why = TrayUsable("AZSCardsReroll")
+	if not usable then return false, "“重新抽取”按钮当前不可用（" .. tostring(why) .. "）" end
+	if Busy and Busy() then return false, "游戏正在处理上一手牌" end
+	if (tonumber(f.rr) or 0) > 0 then return true, "还有免费刷新" end
+	local cost = tonumber(f.rc) or 0
+	local gold = (AZS_RUN and tonumber(AZS_RUN.gold)) or 0
+	if not BDPickerDB.rerollUseGold then return false, "刷新要花金币，但“刷新用金币”是关的" end
+	if gold >= cost then return true, string.format("花 %d 金币（现有 %d）", cost, gold) end
+	return false, string.format("金币不够（现有 %d，需要 %d）", gold, cost)
+end
+
+function P.CanSkip()
+	local f = AZS_CARDS or {}
+	if f.kind and f.kind ~= "spell" and f.kind ~= "jewel" then
+		return false, "这一手没有「跳过」"
+	end
+	local usable, why = TrayUsable("AZSCardsSkip")
+	if not usable then return false, "“跳过”按钮当前不可用（" .. tostring(why) .. "）" end
+	if Busy and Busy() then return false, "游戏正在处理上一手牌" end
+	local sk = tonumber(f.sk) or 0
+	if sk > 0 and not BDPickerDB.skipUseGold then
+		return false, "跳过要花金币，但“跳过用金币”是关的"
+	end
+	return true, sk > 0 and string.format("跳过会花 %d 金币", sk) or "跳过不花金币"
+end
+
+function P.ClickButton(name)
+	local b = _G[name]
+	if not b then return false end
+	local ok, off = pcall(function() return b.off end)
+	if ok and off then return false end
+	local fn
+	local okS, sc = pcall(function() return b:GetScript("OnClick") end)
+	if okS then fn = sc end
+	if type(fn) == "function" then
+		local okc = pcall(fn, b)
+		if okc then return true end
+	end
+	if type(_G.Click) == "function" then
+		local okc = pcall(_G.Click, b)
+		if okc then return true end
+	end
+	return false
+end
+
+function P.Recent(text)
+	if not text or text == "" then return end
+	state.recent = state.recent or {}
+	table.insert(state.recent, 1, text)
+	while #state.recent > 6 do table.remove(state.recent) end
+end
+
+local function Queue(action, idx)
+	local now = GetTime()
+	local gap = tonumber(BDPickerDB.stepGap) or 1
+	if gap < 1 then gap = 1 elseif gap > 60 then gap = 60 end
+	local wait = math.max(gap, tonumber(BDPickerDB.delay) or 0.4)
+	local w = {
+		action = action, hand = state.hand, kind = state.kind, idx = idx,
+		name = idx and (state.cards[idx] or {})._name or nil,
+		at = now + wait, untilT = now + wait + 8, tries = 0, lastAt = nil,
+	}
+	state.waiting = w
+	P.lastTryReason = string.format("已排队：%s", action == "pick" and ("选 #" .. idx) or action)
+	P.Log("排队 %s @%.2f（hand=%d kind=%s）", action, w.at, state.hand, tostring(state.kind))
+	if P.TakeOver then pcall(P.TakeOver) end
+	return w
+end
+
+function P.NoteRunTick()
+	local run = _G.AZS_RUN
+	if type(run) ~= "table" then return end
+	local ph = run.ph
+	local t = tonumber(run.t)
+	local lastT, lastPh = state.runT, state.runPh
+	local newRun = false
+	if lastT == nil and lastPh == nil then
+		if (ph == nil) or (ph == "ready") or (t and t < 3) then newRun = true end
+	end
+	if t then
+		if lastT and t < (lastT - 2) then newRun = true end
+		if not lastT or not newRun then state.runT = t end
+	end
+	if ph then
+		if lastPh and lastPh ~= "ready" and ph == "ready" and (lastT or 0) > 5 then newRun = true end
+		state.runPh = ph
+	end
+	if newRun then
+		BDPickerDB.acc = {}
+		state.runT = t or 0
+		P.Log("新的一局：属性统计清零")
+		if P.ResetPickCount then pcall(P.ResetPickCount) end
+		if P.RefreshPanel then pcall(P.RefreshPanel) end
+	end
+end
+
+function P.SetStepGap(v)
+	local n = tonumber(v) or 1
+	if n < 1 then n = 1 elseif n > 60 then n = 60 end
+	BDPickerDB.stepGap = n
+	return n
+end
+
+local bdWarnFrame
+
+local function WarnButton(parent, w, label, onClick)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetWidth(w)
+	b:SetHeight(22)
+	b:SetFrameLevel(((parent and parent:GetFrameLevel()) or 0) + 30)
+	if b.SetBackdrop then
+		b:SetBackdrop({
+			bgFile = "Interface\\Buttons\\WHITE8X8",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			edgeSize = 8,
+			insets = { left = 2, right = 2, top = 2, bottom = 2 },
+		})
+		b:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
+		b:SetBackdropBorderColor(0.9, 0.75, 0.3, 1)
+	end
+	b.text = b:CreateFontString(nil, "OVERLAY")
+	ApplyFont(b.text, 11)
+	b.text:SetPoint("CENTER", b, "CENTER", 0, 0)
+	b.text:SetText(label)
+	b:SetScript("OnClick", onClick)
+	b:SetScript("OnEnter", function(self)
+		if self.SetBackdropBorderColor then self:SetBackdropBorderColor(0.9, 0.8, 0.3, 1) end
+	end)
+	b:SetScript("OnLeave", function(self)
+		if self.SetBackdropBorderColor then self:SetBackdropBorderColor(0.42, 0.42, 0.42, 1) end
+	end)
+	return b
+end
+
+function P.ShowBDWarn()
+	if bdWarnFrame then bdWarnFrame:Show(); return bdWarnFrame end
+	local f = CreateFrame("Frame", "BDPickerBDWarn", UIParent)
+	bdWarnFrame = f
+	f:SetWidth(440)
+	f:SetHeight(176)
+	f:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
+	f:SetFrameStrata("FULLSCREEN_DIALOG")
+	f:SetFrameLevel(950)
+	f:SetClampedToScreen(true)
+	f:EnableMouse(true)
+	if f.SetBackdrop then
+		f:SetBackdrop({
+			bgFile = "Interface\\Buttons\\WHITE8X8",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			edgeSize = 10,
+			insets = { left = 2, right = 2, top = 2, bottom = 2 },
+		})
+		f:SetBackdropColor(0.035, 0.035, 0.04, 0.97)
+		f:SetBackdropBorderColor(0.9, 0.75, 0.3, 1)
+	end
+	f.title = f:CreateFontString(nil, "OVERLAY")
+	ApplyFont(f.title, 13, "OUTLINE")
+	f.title:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -12)
+	f.title:SetText("|cffffcc00先设置自己的 BD|r")
+
+	f.body = f:CreateFontString(nil, "OVERLAY")
+	ApplyFont(f.body, 11)
+	f.body:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -38)
+	f.body:SetWidth(412)
+	f.body:SetJustifyH("LEFT")
+	f.body:SetJustifyV("TOP")
+	f.body:SetText("现在还没有任何优先级规则，自动选择只能按算法综合评分推荐，不一定是你要的那张。\n"
+		.. "建议先 /bdp config 打开设置窗，在「构筑方案」里排好技能 / 装备的优先级。\n"
+		.. "点下面的按钮后，这一手及之后的自动选择会继续按算法进行。")
+
+	f.ok = WarnButton(f, 170, "知道了，继续按算法选", function()
+		f:Hide()
+		BDPickerDB.bdWarned = true
+		P.Plan()
+		P.RefreshPanel()
+	end)
+	f.ok:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 12)
+	f:Show()
+	return f
+end
+
+function P.Show(dry)
+	BDPickerDB.show = true
+	BDPickerDB.collapsed = nil
+	if panel then panel._collapsed = nil end
+	if not dry then P.RefreshPanel() end
+	return true
+end
+
+function P.Plan(dry)
+	state.plan = nil
+	if #state.cards == 0 or not state.kind then return nil end
+	local db = BDPickerDB
+	local isItem = state.kind == "jewel"
+	local best, bestScore = BestIndex()
+
+	local blockedIdx, blockedWorn = nil, nil
+	for i, card in ipairs(state.cards) do
+		if card._noReplace and not blockedIdx then blockedIdx, blockedWorn = i, card._blockWorn end
+	end
+
+	local ruleIdx, ruleScore = nil, nil
+	local rawIdx, rawScore = nil, nil
+	for i, card in ipairs(state.cards) do
+		if not card._capped and not card._noReplace and (card._score or 0) >= (db.minScore or 0) then
+			if card._rule ~= nil then
+				if not ruleIdx or (card._score or 0) > ruleScore then ruleIdx, ruleScore = i, card._score end
+			end
+			if not rawIdx or (card._base or card._score or 0) > rawScore then
+				rawIdx, rawScore = i, (card._base or card._score or 0)
+			end
+		end
+	end
+
+	local pickIdx, pickScore = ruleIdx, ruleScore
+	local fallback = false
+	if not pickIdx then pickIdx, pickScore, fallback = rawIdx, rawScore, (rawIdx ~= nil) end
+
+	local wantKind = isItem and "item" or "spell"
+	local kindRules = 0
+	for _, r in ipairs(db.rules or {}) do
+		if (r.kind or "spell") == wantKind then kindRules = kindRules + 1 end
+	end
+	local hasRules = kindRules > 0
+	local ruleHit = (not fallback) and pickIdx ~= nil and state.cards[pickIdx]._rule ~= nil
+
+	local good = hasRules and pickIdx ~= nil and ruleHit
+
+	local okReroll, whyReroll = P.CanReroll()
+	local okSkip, whySkip = P.CanSkip()
+	local plan = {
+		kind = state.kind, isItem = isItem, best = best, bestScore = bestScore,
+		pickIdx = pickIdx, good = good, hasRules = hasRules, ruleHit = ruleHit,
+		kindRules = kindRules,
+		canReroll = okReroll, canSkip = okSkip,
+		rerollWhy = whyReroll, skipWhy = whySkip,
+		rerolls = state.rerollChain or 0,
+		blockedIdx = blockedIdx, blockedWorn = blockedWorn,
+		ruleIdx = ruleIdx, ruleScore = ruleScore, rawIdx = rawIdx,
+		fallback = fallback,
+	}
+	if plan.canReroll == false then plan.canReroll = false end
+	if not hasRules then
+
+		plan.canReroll, plan.canSkip, plan.good = false, false, false
+		plan.noRules = true
+		plan.why = string.format("这一手（%s）还没有对应的优先级规则", isItem and "装备" or "技能")
+	end
+
+	local banishIdx = nil
+	plan.banishHint = nil
+	if not plan.good and hasRules then
+		local bn = tonumber(state.bn) or tonumber((AZS_CARDS or {}).bn) or 0
+		for i, card in ipairs(state.cards) do
+			local nm = card._name
+			if card._capped and nm and P.CapBanish(nm) then
+				plan.banishHint = i
+				if db.autoBanish and bn > 0 then
+					banishIdx = i
+				end
+				break
+			end
+		end
+	end
+	plan.banishIdx = banishIdx
+	plan.canBanish = banishIdx ~= nil
+	state.plan = plan
+
+	if fallback and pickIdx and state.fallbackHand ~= state.hand then
+		state.fallbackHand = state.hand
+		local autoNow = (isItem and db.autoItem or db.autoSpell) and not hasRules
+		P.Print(string.format("综合评分推荐：%s%s（%s）",
+			tostring(state.cards[pickIdx] and state.cards[pickIdx]._name or "?"),
+			hasRules and "" or "，本类暂无规则",
+			autoNow and (BDPickerDB.bdWarned and "没有规则，按算法自动选" or "没有规则，确认提示后才会自动选")
+				or "没有规则命中的卡，不会自动选"))
+	end
+
+	if blockedIdx and blockedIdx == best and not plan.good and hasRules then
+		if state.blockNoticeHand ~= state.hand then
+			state.blockNoticeHand = state.hand
+			P.Print(string.format("护符不换：%s 在构筑里排在「%s」之后，已佩戴的那件优先级更高",
+				tostring(state.cards[blockedIdx] and state.cards[blockedIdx]._name or "?"),
+				tostring(blockedWorn)))
+		end
+	end
+
+	local autoPick = isItem and db.autoItem or db.autoSpell
+	if autoPick and not hasRules and pickIdx and not dry then
+		plan.fallbackAuto = true
+		if not BDPickerDB.bdWarned then
+			P.ShowBDWarn()
+			P.Log("没有规则，先弹 BD 提示（hand=%d）", state.hand)
+			return plan
+		end
+		state.lastAction = "pick"
+		return Queue("pick", pickIdx)
+	end
+	P.Log("PLAN kind=%s(pick=%s) good=%s best=%s/%d pick=%s 该类规则=%d autoPick=%s banish=%s", tostring(state.kind),
+		tostring(isItem), tostring(good), tostring(best), math.floor((bestScore or 0) + 0.5),
+		tostring(pickIdx), kindRules, tostring(autoPick), tostring(banishIdx))
+
+	if autoPick and good and not dry then
+		state.lastAction = "pick"
+		return Queue("pick", pickIdx)
+	end
+	if good then return plan end
+
+	if banishIdx and not dry then
+		state.lastAction = "banish"
+		return Queue("banish", banishIdx)
+	end
+	if plan.noRules then return plan end
+
+	if db.autoReroll and not dry then
+		local okR = P.CanReroll()
+		if okR and (state.rerollChain or 0) < (tonumber(db.rerollMax) or 2) then
+			state.lastAction = "reroll"
+			return Queue("reroll")
+		end
+	end
+	if db.autoSkip and not dry and okSkip then
+		state.lastAction = "skip"
+		return Queue("skip")
+	end
+
+	if db.autoSkip and not okSkip then
+		P.Log("自动跳过没生效：%s", tostring(whySkip))
+	end
+	if db.autoReroll and not okReroll then
+		P.Log("自动刷新没生效：%s", tostring(whyReroll))
+	end
+	return plan
+end
+
+local function DoPick(i)
+	local gamePick = _G.AZS_PickCard
+	local ok = false
+	if type(gamePick) == "function" then
+		ok = pcall(gamePick, i)
+	end
+	if not ok and AZS and type(AZS.SendCommand) == "function" then
+		pcall(AZS.SendCommand, "pick " .. i)
+		ok = true
+	end
+	return ok
+end
+
+local function RawPick(i)
+	if AZS and type(AZS.SendCommand) == "function" then
+		pcall(AZS.SendCommand, "pick " .. i)
+		return true
+	end
+	return false
+end
+
+local function SendCmd(cmd)
+	if AZS and type(AZS.SendCommand) == "function" then
+		pcall(AZS.SendCommand, cmd)
+		return true
+	end
+	return false
+end
+
+function P.TryAutoPick(driver)
+	local w = state.waiting
+	if not w then return end
+
+	if w.hand ~= state.hand or (w.kind and w.kind ~= state.kind) then
+		P.Log("放弃排队：手牌/界面变了（%s→%s kind %s→%s）", tostring(w.hand), tostring(state.hand),
+			tostring(w.kind), tostring(state.kind))
+		state.waiting = nil
+		return
+	end
+	local now = GetTime()
+	P.diagTicks = (P.diagTicks or 0) + 1
+	P.diagLastTick = now
+	if not w.firstTick then
+		w.firstTick = true
+		P.Log("首次 tick（driver=%s）", tostring(driver))
+	end
+	if now < w.at then return end
+	if now > (w.untilT or (w.at + 8)) then
+		state.waiting = nil
+		P.lastTryReason = "超时放弃"
+		P.Log("超时放弃")
+		P.Print("|cffff8800自动选卡超时，已放弃（/bdp diag 看日志）|r")
+		return
+	end
+	if w.lastAt and now - w.lastAt < 1.1 then return end
+
+	if w.action == "reroll" then
+		state.waiting = nil
+		state.rerollChain = (state.rerollChain or 0) + 1
+		local ok = false
+		if type(_G.Reroll) == "function" then ok = pcall(_G.Reroll) end
+		if not ok then ok = SendCmd("reroll") end
+		if not ok then ok = P.ClickButton("AZSCardsReroll") end
+		P.Log("自动刷新（第 %d 次，%s）", state.rerollChain, ok and "已发出" or "失败")
+		local hand = P.HandNamesColored()
+		P.Print(string.format("|cffffcc00自动刷新|r 第 %d 次（%s）", state.rerollChain,
+			hand or "这手牌没有优先项"))
+		P.Recent(string.format("自动刷新（第 %d 次）", state.rerollChain))
+		return
+	end
+
+	if w.action == "skip" then
+		state.waiting = nil
+		state.rerollChain = 0
+		local ok = false
+		if type(_G.Skip) == "function" then ok = pcall(_G.Skip) end
+		if not ok then ok = SendCmd("skip") end
+		if not ok then ok = P.ClickButton("AZSCardsSkip") end
+		P.Recent(string.format("自动跳过%s", ok and "" or "（没能点动按钮）"))
+		P.Log("自动跳过（%s）", ok and "已发出" or "失败")
+		local hand = P.HandNamesColored()
+		P.Print(string.format("|cffff5555自动跳过|r（%s）", hand or "这手牌没有优先项"))
+		return
+	end
+
+	if w.action == "banish" then
+
+		local card = w.idx and state.cards[w.idx]
+		if not card or (card._name or "") ~= (w.name or "") then
+			P.Log("放弃排队：卡片已变（放逐 #%s %s）", tostring(w.idx), tostring(w.name))
+			state.waiting = nil
+			return
+		end
+		state.waiting = nil
+		state.rerollChain = 0
+		local ok = false
+		if type(_G.Banish) == "function" then ok = pcall(_G.Banish, w.idx) end
+		if not ok then ok = SendCmd("banish " .. tostring(w.idx)) end
+		P.Log("自动放逐 #%d %s（%s）", w.idx, tostring(w.name), ok and "已发出" or "失败")
+		local ruleLine = P.RuleLine(card) or "|cff888888规则·无（已达上限放逐）|r"
+		P.Print(string.format("|cffff6666自动放逐|r #%d %s（已到目标上限）\n%s",
+			w.idx, P.RarityTxt(w.name, card.rarity), ruleLine))
+		state.lastPick = string.format("放逐 %d. %s", w.idx, tostring(w.name))
+		P.Recent(state.lastPick)
+		P.RefreshPanel()
+		return
+	end
+
+	local card = w.idx and state.cards[w.idx]
+	if not card or (card._name or "") ~= (w.name or "") then
+		P.Log("放弃排队：卡片已变（#%s %s）", tostring(w.idx), tostring(w.name))
+		state.waiting = nil
+		return
+	end
+	local maxTries = tonumber(BDPickerDB.autoPickRetry) or 2
+	if maxTries < 1 then maxTries = 1 end
+	if w.tries >= maxTries then
+		state.waiting = nil
+		P.Log("已达到本次最多 %d 次，停止重试", maxTries)
+		return
+	end
+	w.lastAt = now
+	w.tries = (w.tries or 0) + 1
+
+	local ok
+	if w.tries == 1 then ok = DoPick(w.idx) else ok = RawPick(w.idx) end
+	P.Log("第%d次尝试 pick %d（%s）", w.tries, w.idx, ok and "已发出" or "失败")
+	if w.tries == 1 then
+		P.Accumulate(card)
+		P.lastTryReason = string.format("第1次尝试选 #%d %s（%s）", w.idx, tostring(w.name), ok and "已发出" or "失败")
+
+		local ruleLine = P.RuleLine(card) or "|cff888888规则·无（按综合评分选）|r"
+		P.Print(string.format("|cff44ff44自动选卡|r #%d %s（%s）\n%s",
+			w.idx, P.RarityTxt(w.name, card.rarity), P.HandNamesColored() or "?", ruleLine))
+		state.lastPick = string.format("%d. %s", w.idx, tostring(w.name))
+		P.Recent("选了 " .. state.lastPick)
+		if w.kind == "jewel" then P.NotePicked(card) end
+		P.RefreshPanel()
+	end
+	if w.tries >= maxTries then state.waiting = nil end
+end
+
+local ticker = CreateFrame("Frame", "BDPickerTicker", UIParent)
+ticker:SetWidth(1)
+ticker:SetHeight(1)
+ticker:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+ticker:SetScript("OnUpdate", function()
+	P.beatA = (P.beatA or 0) + 1
+	pcall(P.TryAutoPick, "ticker")
+	if P.UpdateOverlay then pcall(P.UpdateOverlay) end
+end)
+ticker:SetFrameStrata("BACKGROUND")
+ticker:Show()
+
+local hooked, wrapped = false, false
+
+local function TakeOverCardsUpdate()
+	if wrapped then return true end
+	local cf = AZSCardsFrame
+	if not cf or type(cf.SetScript) ~= "function" then return false end
+	if type(cf.GetScript) ~= "function" then return false end
+	local orig
+	local okG, v = pcall(function() return cf:GetScript("OnUpdate") end)
+	if okG then orig = v end
+	local ok = pcall(function()
+		cf:SetScript("OnUpdate", function(self, elapsed)
+			if orig then pcall(orig, self, elapsed) end
+			P.beatC = (P.beatC or 0) + 1
+			pcall(P.TryAutoPick, "cardsOnUpdate")
+			if P.UpdateOverlay then pcall(P.UpdateOverlay) end
+		end)
+	end)
+	if ok then
+		wrapped = true
+		P.Log("已接管 AZSCardsFrame 的 OnUpdate（原函数 %s）", orig and "有" or "无")
+	end
+	return ok
+end
+P.TakeOver = TakeOverCardsUpdate
+
+local function HookCardsFrame()
+	local cf = AZSCardsFrame
+	if not cf then return false end
+	if not hooked and type(cf.HookScript) == "function" then
+		local ok = pcall(function()
+			cf:HookScript("OnUpdate", function()
+				P.beatB = (P.beatB or 0) + 1
+				pcall(P.TryAutoPick, "hook")
+				if P.UpdateOverlay then pcall(P.UpdateOverlay) end
+			end)
+		end)
+		hooked = ok
+		if ok then P.Log("已 HookScript AZSCardsFrame.OnUpdate") end
+	end
+	TakeOverCardsUpdate()
+	return hooked or wrapped
+end
+P.HookCardsFrame = HookCardsFrame
+
+function P.RarityTxt(t, rarity)
+	local hex = P.RARITY_COLOR[tonumber(rarity) or 0] or "ffffffff"
+	return "|c" .. hex .. tostring(t) .. "|r"
+end
+function P.RedTxt(t) return "|cffff5555" .. tostring(t) .. "|r" end
+function P.GreenTxt(t) return "|cff55ff55" .. tostring(t) .. "|r" end
+
+function P.HandNames()
+	if not state or #(state.cards or {}) == 0 then return nil end
+	local names = {}
+	for _, card in ipairs(state.cards) do names[#names + 1] = tostring(card._name or "?") end
+	return table.concat(names, ",")
+end
+
+function P.HandNamesColored()
+	if not state or #(state.cards or {}) == 0 then return nil end
+	local names = {}
+	for _, card in ipairs(state.cards) do
+		names[#names + 1] = P.RarityTxt(card._name or "?", card.rarity)
+	end
+	return table.concat(names, ",")
+end
+
+function P.RuleLine(card)
+	if type(card) ~= "table" then return nil end
+	local r = card._ruleObj
+	if not r then return nil end
+	local kindTxt = (r.kind == "spell" and "技能") or (r.kind == "item" and "装备") or ""
+	local head = "规则·" .. kindTxt .. tostring(card._rule or "")
+	local rname = P.RuleDisplayName(r)
+	local rr = tonumber(r.rarity)
+	local rar = (rr and rr >= 0) and (P.RARITY_CN[rr] or "?") or "不限"
+	local aff = r.affix or "不限"
+	if P.LINE_CN[aff] then aff = P.LINE_CN[aff] end
+	local parts = { head }
+	if rname ~= "" then parts[#parts + 1] = rname end
+	parts[#parts + 1] = rar
+	parts[#parts + 1] = aff
+	return "|cff66ccff" .. table.concat(parts, " ") .. "|r"
+end
+
+local function StripCodes(txt)
+	local t = string.gsub(tostring(txt), "|c%x%x%x%x%x%x%x%x", "")
+	t = string.gsub(t, "|r", "")
+	return t
+end
+P.StripCodes = StripCodes
+
+local function Print(msg)
+	local txt = tostring(msg)
+	if P.EN and P.Translate then txt = P.Translate(txt) end
+
+	local out = true
+	if BDPickerDB and BDPickerDB.chatOut == false then out = false end
+	if out and DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME:AddMessage("|cff00ff88BD Picker|r " .. txt) end
+
+	if state then
+		state.chat = state.chat or {}
+		local line = txt
+		state.chat[#state.chat + 1] = line
+		while #state.chat > 60 do table.remove(state.chat, 1) end
+		state.chatOffset = 0
+		if BDPickerDB and BDPickerDB.show and #state.cards == 0 then pcall(P.RefreshPanel) end
+	end
+end
+P.Print = Print
+
+function P.Help()
+	Print("|cffffffff/bdp show|r        显示主窗口")
+	Print("|cffffffff/bdp hide|r        隐藏主窗口")
+	Print("|cffffffff/bdp config|r      打开配置窗口")
+	Print("|cff888888以下为进阶项|r")
+	Print("|cffffffff/bdp auto 技能 on|off|r   自动选技能")
+	Print("|cffffffff/bdp auto 物品 on|off|r   自动选物品")
+	Print("|cffffffff/bdp reroll on|off|r     自动刷新（没有优先项时）")
+	Print("|cffffffff/bdp skip on|off|r       自动跳过（刷不出来时）")
+	Print("|cffffffff/bdp gold reroll on|off|r 刷新允许花金币")
+	Print("|cffffffff/bdp gold skip on|off|r   跳过允许花金币")
+	Print("|cffffffff/bdp gap 2|r     自动操作每一步之间的间隔（秒，最小 1）")
+	Print("|cffffffff/bdp min 50|r    低于该分不自动选")
+	Print("|cffffffff/bdp cap 奉献 等级 10|r  设目标（等级/伤害/范围/冷却/吸收/暴击几率/暴击伤害/持续时间）")
+	Print("|cffffffff/bdp pick|r      手动对本手牌执行一次自动选（测试用）")
+	Print("|cffffffff/bdp diag|r      诊断：四条驱动是否在跑、日志")
+	Print("|cffffffff/bdp pool|r      查看已学到的「技能→词条」表")
+	Print("|cffffffff/bdp scale 0.85|r 设置窗口缩放（0 = 自动）")
+end
+
+local function DumpLog()
+	local n = #P.log
+	if n == 0 then Print("日志为空：加载后还没收到过卡片事件") return end
+	local from = math.max(1, n - 9)
+	for i = from, n do Print("|cff888888" .. P.log[i] .. "|r") end
+end
+
+local function HandleCommand(msg)
+	msg = msg or ""
+	local cmd, rest = string.match(msg, "^(%S*)%s*(.*)$")
+	cmd = string.lower(cmd or "")
+
+	if cmd == "" or cmd == "help" or cmd == "?" then
+		P.Help()
+	elseif cmd == "config" or cmd == "设置" then
+		if P.OpenSettings then P.OpenSettings() else Print("设置界面未加载") end
+	elseif cmd == "panel" then
+		BDPickerDB.show = not BDPickerDB.show
+		P.RefreshPanel()
+	elseif cmd == "show" then
+		P.Show()
+		Print("主窗口已打开")
+	elseif cmd == "hide" or cmd == "close" then
+		BDPickerDB.show = false
+		BDPickerDB.collapsed = nil
+		if panel then panel._collapsed = nil end
+		P.RefreshPanel()
+		Print("主窗口已关闭（/bdp show 可再打开）")
+	elseif cmd == "auto" then
+		local what, val = string.match(rest, "(%S*)%s*(%S*)")
+		what, val = string.lower(what or ""), string.lower(val or "")
+		local on = (val == "on" or val == "1" or val == "开" or val == "true")
+		if what == "spell" or what == "技能" then
+			BDPickerDB.autoSpell = on
+			Print("自动选技能 = " .. (on and "开" or "关"))
+		elseif what == "item" or what == "物品" then
+			BDPickerDB.autoItem = on
+			Print("自动选物品 = " .. (on and "开" or "关"))
+		else
+			Print("用法 /bdp auto spell on  或  /bdp auto item off")
+		end
+		P.OnDBChanged()
+	elseif cmd == "reroll" or cmd == "skip" or cmd == "gold" then
+		local a, b
+		if cmd == "gold" then
+			a, b = string.match(rest, "(%S*)%s*(%S*)")
+		else
+			a, b = "", rest
+		end
+		a, b = string.lower(a or ""), string.lower(b or "")
+		if cmd == "gold" then
+			local on = (b == "on" or b == "1" or b == "开")
+			if a == "reroll" or a == "刷新" then
+				BDPickerDB.rerollUseGold = on; Print("刷新用金币 = " .. (on and "开" or "关"))
+			elseif a == "skip" or a == "跳过" then
+				BDPickerDB.skipUseGold = on; Print("跳过用金币 = " .. (on and "开" or "关"))
+			else
+				Print("用法 /bdp gold reroll on  或  /bdp gold skip off")
+			end
+		else
+			local on = (b == "on" or b == "1" or b == "开")
+			if cmd == "reroll" then
+				BDPickerDB.autoReroll = on; Print("自动刷新 = " .. (on and "开" or "关"))
+			else
+				BDPickerDB.autoSkip = on; Print("自动跳过 = " .. (on and "开" or "关"))
+			end
+		end
+		P.OnDBChanged()
+	elseif cmd == "cap" then
+		local name, field, val = string.match(rest, "(%S+)%s+(%S+)%s+(%S+)")
+local key
+	for _, f in ipairs(P.CapFieldsForName(name)) do
+		if field == f.k or field == f.label then key = f.k end
+	end
+		if name and key then
+			P.SetCap(name, key, tonumber(val))
+			Print(string.format("%s 目标：%s", name, P.CapSummary(name)))
+		else
+			Print("用法 /bdp cap 奉献 等级 10   （字段：等级/伤害/范围/冷却/吸收/暴击几率/暴击伤害/持续时间）")
+		end
+		elseif cmd == "gap" or cmd == "stepgap" then
+		local v = tonumber(rest)
+		if v then Print("自动间隔 = " .. tostring(P.SetStepGap(v)) .. " 秒") else Print("用法 /bdp gap 2（最小 1 秒）") end
+	elseif cmd == "delay" then
+		local v = tonumber(rest)
+		if v then BDPickerDB.delay = v; Print("延迟 " .. v .. " 秒") else Print("用法 /bdp delay 0.4") end
+	elseif cmd == "min" then
+		local v = tonumber(rest)
+		if v then BDPickerDB.minScore = v; Print("最低分 " .. v) else Print("用法 /bdp min 50") end
+	elseif cmd == "pick" then
+		local best = BestIndex()
+		if not best then Print("当前没有卡片") return end
+		local ok = DoPick(best)
+		Print(string.format("手动选 #%d %s（%s）", best, (state.cards[best] or {})._name or "?",
+			ok and "已发出" or "失败"))
+	elseif cmd == "ctest" or cmd == "confirm" then
+
+		if P.OpenSettings then pcall(P.OpenSettings) end
+		local S = P.Settings
+		if S and S.Confirm then
+			S.Confirm("「审判」要从构筑里移出了。\n优先级规则里还有 1 条关于它——这只是测试弹窗，\n点哪个按钮都不会改数据。",
+				function() Print("确认框测试：点了「一起删掉」（什么都没删）") end)
+			Print("已打开确认框测试 · 点「一起删掉」或「取消」都会关掉")
+		if S.ConfirmState then
+			local shown, _, _, modalOn = S.ConfirmState()
+			Print(string.format("确认框=%s · 遮罩=%s", tostring(shown), tostring(modalOn)))
+		end
+		else
+			Print("设置界面未加载")
+		end
+	elseif cmd == "diag" then
+		HookCardsFrame()
+		local cf = AZSCardsFrame
+		local shown
+		if cf and cf.IsShown then
+			local ok, v = pcall(function() return cf:IsShown() end)
+			shown = ok and tostring(v) or "调用出错"
+		end
+		Print(string.format("版本 %s · ticker=%d hook=%d 接管=%d 面板=%d", P.VERSION,
+			P.beatA or 0, P.beatB or 0, P.beatC or 0, P.beatD or 0))
+		Print(string.format("AZSCardsFrame=%s · IsShown=%s · hooked=%s · wrapped=%s",
+			cf and "有" or "nil", tostring(shown), tostring(hooked), tostring(wrapped)))
+		Print(string.format("AZS_PickCard=%s · SendCommand=%s · 牌=%d · 排队=%s",
+			tostring(type(_G.AZS_PickCard)), tostring(AZS and type(AZS.SendCommand)),
+			#state.cards, tostring(state.waiting ~= nil)))
+		local pl = state.plan
+		Print(string.format("界面=%s(kindRaw=%s) · 优先项=%s · 建议=%s(%s) · 可刷新=%s · 可跳过=%s",
+			tostring(state.kind), tostring(state.kindRaw), tostring(pl and pl.good),
+			tostring(pl and pl.pickIdx), tostring(pl and pl.fallback and "综合评分" or "规则"),
+			tostring(pl and pl.pickIdx), tostring(pl and pl.canReroll), tostring(pl and pl.canSkip)))
+		Print(string.format("该类规则=%s · 放逐次数=%s · 放逐候选=%s · 没有该类规则=%s",
+			tostring(pl and pl.kindRules), tostring(state.bn or 0),
+			tostring(pl and pl.banishIdx), tostring(pl and pl.noRules)))
+		Print(string.format("自动 技能=%s 物品=%s 刷新=%s(金币%s) 跳过=%s(金币%s)",
+			tostring(BDPickerDB.autoSpell), tostring(BDPickerDB.autoItem),
+			tostring(BDPickerDB.autoReroll), tostring(BDPickerDB.rerollUseGold),
+			tostring(BDPickerDB.autoSkip), tostring(BDPickerDB.skipUseGold)))
+		Print(string.format("职业 %s(%s) · 技能 %d · 物品 %d", tostring(P.CurrentClassName()),
+			tostring(P.CurrentClassToken()), #P.Catalog("spell"), #P.Catalog("item")))
+
+		do
+			local parts = {}
+			for i = 1, 4 do
+				local btn = _G["AZSCard" .. i]
+				local v = "?"
+				if btn then
+					local ok, rv = pcall(function() return btn.rimFocus end)
+					if ok and rv ~= nil then v = tostring(rv) end
+				end
+				table.insert(parts, v)
+			end
+			Print("卡片焦点 rimFocus=" .. table.concat(parts, "/") ..
+				" · 手柄=" .. tostring(AZS_PAD and AZS_PAD.active))
+		end
+		Print("最近日志：")
+		DumpLog()
+	elseif cmd == "log" then
+		DumpLog()
+	elseif cmd == "pool" then
+		local pools = BDPickerDB.pools or {}
+		local counts = BDPickerDB.poolCount or {}
+		local n = 0
+		for name, pool in pairs(pools) do
+			n = n + 1
+			local names = {}
+			for _, code in ipairs({ "d", "m", "a", "c", "k", "u", "t", "h", "b" }) do
+				if pool[code] then table.insert(names, P.LINE_CN[code] or code) end
+			end
+			Print(string.format("%s：%s（见过 %d 张）", name, table.concat(names, " · "), counts[name] or 0))
+		end
+		if n == 0 then Print("还没有学习记录：打过一张该技能的卡就会自动记下来") end
+	elseif cmd == "list" then
+		for i, r in ipairs(BDPickerDB.rules) do
+			Print(string.format("%d. %s", i, P.RuleText(r)))
+		end
+		Print(string.format("自动技能:%s 自动物品:%s", BDPickerDB.autoSpell and "开" or "关",
+			BDPickerDB.autoItem and "开" or "关"))
+	elseif cmd == "demo" then
+		BDPickerDB.show = true
+		OnCards("kind=spell;src=level;lvl=31;sl=2;slm=6;rr=1;c="
+			.. "a,133,20,2,0,d12a25/u,24275,4,3,1,d46/t,20271,3,0,1,u15d7k4")
+		Print("已用假数据预览")
+	elseif cmd == "scale" then
+		local v = tonumber(rest)
+		if v and v > 0 then
+			BDPickerDB.uiScale = v
+			if P.Settings and P.Settings.ApplyScale then P.Settings.ApplyScale() end
+			Print("设置窗口缩放 " .. v)
+		else
+			BDPickerDB.uiScale = 0
+			if P.Settings and P.Settings.ApplyScale then P.Settings.ApplyScale() end
+			Print("设置窗口缩放恢复自动")
+		end
+	else
+		P.Help()
+	end
+end
+
+SLASH_BDPICKER1 = "/bdp"
+SLASH_BDPICKER2 = "/bdpicker"
+SlashCmdList.BDPICKER = HandleCommand
+
+local loader = CreateFrame("Frame")
+loader:RegisterEvent("ADDON_LOADED")
+loader:SetScript("OnEvent", function(self, event, name)
+	if name ~= ADDON then return end
+	self:UnregisterEvent("ADDON_LOADED")
+	P.EnsureDB()
+
+	P.EnsureRulesInBuild()
+	BuildUI()
+	if P.BuildSettings then P.BuildSettings() end
+	P.RefreshPanel()
+
+	AZS.On("AZSCARDS", OnCards)
+	AZS.On("AZSEND", function()
+		P.Log("AZSEND")
+		state.cards = {}
+		state.plan = nil
+		P.RefreshPanel()
+	end)
+	AZS.On("AZSSPELLS", function()
+		if #state.cards > 0 then P.RefreshPanel() end
+
+		if P.Settings and P.Settings.RefreshRun then pcall(P.Settings.RefreshRun) end
+		pcall(P.TryAutoPick, "AZSSPELLS")
+	end)
+
+	AZS.On("AZSRUN", function()
+		P.Log("AZSRUN")
+		pcall(P.NoteRunTick)
+		pcall(P.ResetPickCount)
+		state.recent = {}
+		pcall(P.RefreshPanel)
+	end)
+	AZS.On("AZSCARDTIP", function() pcall(P.TryAutoPick, "AZSCARDTIP") end)
+	AZS.On("AZSSTATS", function() pcall(P.TryAutoPick, "AZSSTATS") end)
+
+	HookCardsFrame()
+
+	Print(string.format("已加载 v%s · 输入 |cffffffff/bdp|r 打开设置", P.VERSION))
+	P.Log("加载完成 v%s", P.VERSION)
+end)
+

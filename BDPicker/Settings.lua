@@ -1,0 +1,2109 @@
+
+
+local P = BDPicker
+local S = {}
+P.Settings = S
+
+local frame, titleBar
+local bdList, runList, catalogList, ruleList
+local bdItems, bdMap = {}, {}
+local searchBox, customBox
+local tabBuild, tabAffix, tabSpell, tabItem, classLabel
+local bdInfo, runHeader, catHead, buildHeader, buildList, tabCats
+local checks = {}
+local category = "spell"
+local tab = "build"
+local popup
+local confirmModal
+
+local FRAME_W, FRAME_H = 960, 700
+local LEFT_X, LEFT_W = 14, 250
+local RIGHT_X, RIGHT_W = 282, 660
+local ROW_H = 26
+
+local WARM = { 0.61, 0.55, 0.46 }
+
+local function SyncLevels(f, level)
+	if not f or not f.GetChildren then return end
+	local lvl = level or (f.GetFrameLevel and f:GetFrameLevel()) or 0
+	for _, child in ipairs({ f:GetChildren() }) do
+		if not child._noSync then
+			if child.SetFrameLevel then child:SetFrameLevel(lvl + 2) end
+			if f.GetFrameStrata and child.SetFrameStrata then
+				local ok, strata = pcall(function() return f:GetFrameStrata() end)
+				if ok and strata then child:SetFrameStrata(strata) end
+			end
+			SyncLevels(child)
+		end
+	end
+end
+P.SyncLevels = SyncLevels
+
+local function Skin(f)
+	if f.SetBackdrop then
+
+		f:SetBackdrop({
+			bgFile = "Interface\\Buttons\\WHITE8X8",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			edgeSize = 10,
+			insets = { left = 2, right = 2, top = 2, bottom = 2 },
+		})
+		f:SetBackdropColor(0.035, 0.035, 0.04, 0.95)
+		f:SetBackdropBorderColor(WARM[1], WARM[2], WARM[3], 1)
+	end
+end
+
+local function MakeButton(parent, w, h, label, onClick)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetWidth(w)
+	b:SetHeight(h)
+	Skin(b)
+	b:SetBackdropColor(0.12, 0.12, 0.12, 0.92)
+	b.text = b:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(b.text, 11)
+	b.text:SetPoint("CENTER", b, "CENTER", 0, 0)
+	b.text:SetText(label)
+	b:SetScript("OnClick", onClick)
+	b:SetScript("OnEnter", function(self) self:SetBackdropBorderColor(0.9, 0.8, 0.3, 1) end)
+	b:SetScript("OnLeave", function(self) self:SetBackdropBorderColor(0.32, 0.32, 0.32, 1) end)
+	return b
+end
+
+local function TextW(fs, fallbackSize)
+	if not fs then return 0 end
+	local ok, v = pcall(function() return fs:GetStringWidth() end)
+	if ok and v and v > 0 then return v end
+	local txt = fs:GetText() or ""
+	txt = string.gsub(txt, "|c%x%x%x%x%x%x%x%x", "")
+	txt = string.gsub(txt, "|r", "")
+
+	local n = 0
+	for _ in string.gmatch(txt, "[^\128-\191]") do n = n + 1 end
+	return n * (fallbackSize or 10)
+end
+
+local function MakeColorPicker(parent, anchorCheck, y, field)
+	local sw = {}
+	local startX = 4 + 18 + 5
+	if anchorCheck then
+		local ok, _, _, _, cx = pcall(function() return anchorCheck:GetPoint(1) end)
+		if ok and cx then startX = cx + 18 + 5 end
+		startX = startX + TextW(anchorCheck and anchorCheck.label, 10) + 10
+	end
+	for i, c in ipairs(P.COLORS) do
+		local b = CreateFrame("Button", nil, parent)
+		b:SetWidth(14)
+		b:SetHeight(14)
+		b:SetPoint("TOPLEFT", parent, "TOPLEFT", LEFT_X + startX + (i - 1) * 16, y)
+		b.t = b:CreateTexture(nil, "ARTWORK")
+		b.t:SetAllPoints(b)
+		b.t:SetTexture(c.r, c.g, c.b, 0.95)
+		b._key, b._field, b._color = c.key, field, c
+		b:SetScript("OnClick", function()
+			BDPickerDB[field] = c.key
+			if S.syncColors then S.syncColors() end
+			P.Log("叠加层颜色 %s = %s", field, c.key)
+		end)
+		b:SetScript("OnEnter", function(self)
+			P.TipShow(self, {
+				{ "颜色：" .. c.label, 1, 1, 1 },
+				{ "点一下就把这一项换成这个颜色（7 选 1）", 0.75, 0.75, 0.75 },
+			})
+		end)
+		b:SetScript("OnLeave", function() P.TipHide() end)
+		sw[i] = b
+	end
+	return sw
+end
+
+local function MakeCheck(parent, label, getter, setter, w)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetWidth(w or 18)
+	b:SetHeight(18)
+	b.bg = b:CreateTexture(nil, "BACKGROUND")
+	b.bg:SetAllPoints(b)
+	b.bg:SetTexture(1, 1, 1, 0.12)
+	b.mark = b:CreateTexture(nil, "ARTWORK")
+	b.mark:SetPoint("TOPLEFT", b, "TOPLEFT", 3, -3)
+	b.mark:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -3, 3)
+	b.mark:SetTexture(0.2, 1, 0.2, 0.9)
+	b.label = b:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(b.label, 10)
+	b.label:SetPoint("LEFT", b, "RIGHT", 5, 0)
+	b.label:SetText(label)
+	b.getter, b.setter = getter, setter
+	b:SetScript("OnClick", function(self)
+		self.setter(not self.getter())
+		S.Refresh()
+	end)
+	table.insert(checks, b)
+	return b
+end
+
+local function AttachIcon(parent, size)
+	local t = parent:CreateTexture(nil, "ARTWORK")
+	t:SetWidth(size)
+	t:SetHeight(size)
+	t:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	t:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
+	return t
+end
+
+local function MakeScrollList(parent, width, height, rowHeight, fill)
+	local scroll = CreateFrame("ScrollFrame", nil, parent)
+	scroll:SetWidth(width)
+	scroll:SetHeight(height)
+	scroll:EnableMouseWheel(true)
+	Skin(scroll)
+	scroll:SetBackdropColor(0, 0, 0, 0.5)
+
+	local content = CreateFrame("Frame", nil, scroll)
+	content:SetWidth(width)
+	content:SetHeight(1)
+	scroll:SetScrollChild(content)
+
+	local rows = {}
+	local count = math.floor(height / rowHeight) + 3
+	for i = 1, count do
+		local row = CreateFrame("Button", nil, content)
+		row:SetHeight(rowHeight)
+		row:SetWidth(width)
+		row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(i - 1) * rowHeight)
+		row.bg = row:CreateTexture(nil, "BACKGROUND")
+		row.bg:SetAllPoints(row)
+		row.bg:SetTexture(1, 1, 1, 0.05)
+		row:SetScript("OnEnter", function(self) self.bg:SetTexture(1, 1, 1, 0.13) end)
+		row:SetScript("OnLeave", function(self) self.bg:SetTexture(1, 1, 1, 0.05) end)
+		rows[i] = row
+	end
+
+	local list = { offset = 0, items = {}, scroll = scroll, content = content, rows = rows,
+		visibleRows = math.floor(height / rowHeight) }
+
+	local bar = CreateFrame("Frame", nil, scroll)
+	bar:SetWidth(5)
+	bar:SetPoint("TOPRIGHT", scroll, "TOPRIGHT", -2, -2)
+	bar:SetPoint("BOTTOMRIGHT", scroll, "BOTTOMRIGHT", -2, 2)
+	bar:SetFrameLevel((scroll:GetFrameLevel() or 0) + 3)
+	bar.bg = bar:CreateTexture(nil, "BACKGROUND")
+	bar.bg:SetAllPoints(bar)
+	bar.bg:SetTexture(1, 1, 1, 0.10)
+	bar.thumb = bar:CreateTexture(nil, "ARTWORK")
+	bar.thumb:SetWidth(5)
+	bar.thumb:SetTexture(0.72, 0.66, 0.5, 0.9)
+	bar:Hide()
+	list.bar = bar
+
+	function list.UpdateBar()
+		local total = #list.items * rowHeight
+		if #list.items == 0 or total <= height + 1 then
+			bar:Hide()
+			list.barShown = false
+			return
+		end
+		bar:Show()
+		list.barShown = true
+		local track = math.max(6, height - 4)
+		local th = math.max(12, track * height / total)
+		bar.thumb:SetHeight(th)
+		local maxOff = math.max(1, total - height)
+		local p = math.min(1, math.max(0, list.offset / maxOff))
+		bar.thumb:ClearAllPoints()
+		bar.thumb:SetPoint("TOPRIGHT", scroll, "TOPRIGHT", -2, -2 - (track - th) * p)
+	end
+
+	function list.SetItems(items)
+		list.items = items or {}
+		content:SetHeight(math.max(#list.items * rowHeight, 1))
+		local maxOff = math.max(0, #list.items * rowHeight - height)
+		if list.offset > maxOff then
+			list.offset = maxOff
+			scroll:SetVerticalScroll(maxOff)
+		end
+		list.Refresh()
+	end
+
+	function list.Refresh()
+
+		local first = math.floor(list.offset / rowHeight) + 1
+		for i, row in ipairs(rows) do
+			local idx = first + i - 1
+			local data = list.items[idx]
+			if data then
+				local pos = (idx - 1) * rowHeight
+				row:ClearAllPoints()
+				row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -pos)
+				fill(row, data, idx)
+				row:Show()
+			else
+				row:Hide()
+			end
+		end
+		list.UpdateBar()
+	end
+
+	scroll:SetScript("OnMouseWheel", function(self, delta)
+		if popup then popup:Hide() end
+		local maxOff = math.max(0, #list.items * rowHeight - height)
+		list.offset = math.min(maxOff, math.max(0, list.offset - delta * rowHeight))
+		scroll:SetVerticalScroll(list.offset)
+		list.Refresh()
+	end)
+
+	return list
+end
+
+local picksBox
+
+local function ClosePopup()
+	if popup then popup:Hide() end
+	if picksBox then picksBox:Hide() end
+end
+S.ClosePopup = ClosePopup
+
+local function EnsurePicksBox()
+	if picksBox then return picksBox end
+	picksBox = CreateFrame("EditBox", nil, frame)
+	picksBox._noSync = true
+	picksBox:SetWidth(46)
+	picksBox:SetHeight(18)
+	picksBox:SetFrameStrata("FULLSCREEN_DIALOG")
+	picksBox:SetFrameLevel(((frame and frame:GetFrameLevel()) or 600) + 50)
+	picksBox:EnableMouse(true)
+	picksBox:SetAutoFocus(false)
+	picksBox:SetMaxLetters(3)
+	pcall(function() picksBox:SetNumeric(true) end)
+	Skin(picksBox)
+	picksBox:SetBackdropColor(0.02, 0.02, 0.02, 0.98)
+	picksBox:SetBackdropBorderColor(0.9, 0.8, 0.3, 1)
+	picksBox:SetTextColor(1, 1, 1)
+	pcall(function() picksBox:SetFontObject(GameFontNormalSmall) end)
+	picksBox:SetScript("OnEscapePressed", function(self) self:Hide() end)
+	picksBox:SetScript("OnEnterPressed", function(self)
+		local v = tonumber(string.match(self:GetText() or "", "%d+") or "")
+		self:Hide()
+		if self._idx then P.SetRulePicks(self._idx, v or 0) end
+		if S.Refresh then S.Refresh() end
+	end)
+	picksBox:SetScript("OnEditFocusLost", function(self) self:Hide() end)
+	picksBox:Hide()
+	return picksBox
+end
+
+function OpenPicksBox(btn, idx, picks)
+	local b = EnsurePicksBox()
+	ClosePopup()
+	b:ClearAllPoints()
+	b:SetPoint("LEFT", btn, "LEFT", 0, 0)
+	b:SetWidth(math.max(46, (btn:GetWidth() or 46)))
+	b._idx = idx
+	b:SetText((tonumber(picks) or 0) > 0 and tostring(picks) or "")
+	b:Show()
+	b:SetFocus()
+	if b.HighlightText then pcall(function() b:HighlightText() end) end
+end
+S.OpenPicksBox = OpenPicksBox
+
+local function EnsurePopup()
+	if popup then return popup end
+	popup = CreateFrame("Frame", "BDPickerPopup", frame)
+	popup._noSync = true
+	Skin(popup)
+	popup:EnableMouse(true)
+	popup:SetFrameStrata("FULLSCREEN_DIALOG")
+	popup:SetFrameLevel(((frame and frame:GetFrameLevel()) or 600) + 40)
+	popup.rows = {}
+	popup:Hide()
+	return popup
+end
+
+local function OpenPopup(anchor, items, cb)
+	local p = EnsurePopup()
+	p:ClearAllPoints()
+	p:SetWidth(math.max(96, (anchor.GetWidth and anchor:GetWidth()) or 90) + 20)
+	p:SetHeight(6 + #items * 19)
+	p:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
+	local okr, right = pcall(function() return p:GetRight() end)
+	local sw = (UIParent and UIParent.GetWidth and UIParent:GetWidth()) or 1920
+	if okr and right and right > sw - 8 then
+		p:ClearAllPoints()
+		p:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -2)
+	end
+	p._noSync = true
+	p:SetFrameLevel(((frame and frame:GetFrameLevel()) or 600) + 40)
+
+	for i = 1, #items do
+		local row = p.rows[i]
+		if not row then
+			row = CreateFrame("Button", nil, p)
+			row:SetHeight(18)
+			row.bg = row:CreateTexture(nil, "BACKGROUND")
+			row.bg:SetAllPoints(row)
+			row.bg:SetTexture(1, 1, 1, 0.04)
+			row.text = row:CreateFontString(nil, "OVERLAY")
+			P.ApplyFont(row.text, 11)
+			row.text:SetPoint("LEFT", row, "LEFT", 6, 0)
+			row.text:SetJustifyH("LEFT")
+			row:SetScript("OnEnter", function(self) self.bg:SetTexture(1, 1, 1, 0.16) end)
+			row:SetScript("OnLeave", function(self) self.bg:SetTexture(1, 1, 1, 0.04) end)
+			p.rows[i] = row
+		end
+		row._noSync = true
+		row:SetFrameLevel(p:GetFrameLevel() + 1)
+		row:SetPoint("TOPLEFT", p, "TOPLEFT", 3, -3 - (i - 1) * 19)
+		row:SetWidth(p:GetWidth() - 6)
+		row.text:SetText(items[i].label)
+		row:SetScript("OnClick", function()
+			p:Hide()
+			cb(items[i].v)
+		end)
+		row:Show()
+	end
+	for i = #items + 1, #p.rows do p.rows[i]:Hide() end
+	p:Show()
+	p:Raise()
+	return p
+end
+S.OpenPopup = OpenPopup
+
+function S.ApplyScale()
+	if not frame then return end
+	local s = BDPickerDB and BDPickerDB.uiScale
+	if not s or s <= 0 then
+		local sw = (UIParent and UIParent:GetWidth()) or 0
+		local sh = (UIParent and UIParent:GetHeight()) or 0
+		if sw > 200 and sh > 200 then
+			s = math.min(1, (sw - 24) / FRAME_W, (sh - 24) / FRAME_H)
+		else
+			s = 1
+		end
+	end
+	if s < 0.55 then s = 0.55 elseif s > 1.6 then s = 1.6 end
+	S.scale = s
+	frame:SetScale(s)
+end
+
+function S.SavePos()
+	if not frame then return end
+
+	local point, _, rel, x, y = frame:GetPoint(1)
+	if not point then return end
+	BDPickerDB.winPos = { point = point, rel = rel, x = x, y = y }
+end
+
+local AFFIX_COLS = 7
+local AFFIX_DX = 132
+
+local function BuildAffixGrid(kind, order, y0)
+	local grid = { kind = kind, boxes = {}, header = nil, all = nil, none = nil }
+	local header = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(header, 11)
+	header:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, y0)
+	header:SetJustifyH("LEFT")
+	header:SetText((kind == "spell" and "技能词条" or "物品词条")
+		.. "  |cff888888勾上的才会出现在词条下拉里|r")
+	grid.header = header
+
+	for i, name in ipairs(order) do
+		local col = (i - 1) % AFFIX_COLS
+		local rw = math.floor((i - 1) / AFFIX_COLS)
+
+		local cb = MakeCheck(frame, name,
+			function() return P.AffixSelected(kind, name) end,
+			function(v) P.SetAffixSelected(kind, name, v) end, 18)
+		cb:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 4 + col * AFFIX_DX, y0 - 22 - rw * 22)
+		table.insert(grid.boxes, cb)
+	end
+
+	local function link(text, x, onClick)
+		local b = CreateFrame("Button", nil, frame)
+		b:SetWidth(46)
+		b:SetHeight(14)
+		b:SetPoint("TOPRIGHT", frame, "TOPRIGHT", x, y0)
+		local t = b:CreateFontString(nil, "OVERLAY")
+		P.ApplyFont(t, 9)
+		t:SetAllPoints(b)
+		t:SetJustifyH("CENTER")
+		t:SetText("|cffffd866" .. text .. "|r")
+		b:SetScript("OnClick", onClick)
+		b:SetScript("OnEnter", function() P.TipShow(b, { { text .. "（只影响词条下拉里能选到什么）", 0.9, 0.85, 0.4 } }) end)
+		b:SetScript("OnLeave", function() P.TipHide() end)
+		return b
+	end
+	local function bulk(on)
+		for _, cb in ipairs(grid.boxes) do cb.setter(on) end
+		S.Refresh()
+	end
+	grid.none = link("全不选", -8, function() bulk(false) end)
+	grid.all = link("全选", -58, function() bulk(true) end)
+	return grid
+end
+
+local capsFrame, capsTitle, capsBoxes, capsName, capsNote, capsPanel, capBanish, capsCat, capsTip
+
+function S.SaveCaps()
+	if not capsName then
+		P.Print("先点一个技能或物品，再填它的上限")
+		return
+	end
+	for _, eb in ipairs(capsBoxes or {}) do
+		if eb._key then
+			local v = tonumber(eb:GetText() or "")
+			P.SetCap(capsName, eb._key, v)
+		end
+	end
+	P.Print(string.format("已保存 %s 的目标：%s", capsName, P.CapSummary(capsName)))
+	S.RefreshCapsState()
+	S.Refresh()
+end
+
+function S.RefreshCapsState()
+	if not capBanish then return end
+	local has = capsName and P.HasCap(capsName)
+	local on = has and P.CapBanish(capsName)
+	if on then capBanish.mark:Show() else capBanish.mark:Hide() end
+	if has then
+		capBanish.label:SetText("自动放逐（到上限后不再要这张卡）")
+		capBanish.label:SetTextColor(1, 1, 1)
+	else
+		capBanish.label:SetText("|cff555555自动放逐（先填上限）|r")
+	end
+end
+
+local function RunLevelOf(name)
+	for _, e in ipairs(P.RunSpells()) do
+		if e.name == name then return e.rank end
+	end
+	return nil
+end
+
+function S.CloseCaps()
+	capsName = nil
+	S.hotName = nil
+	S.selected = nil
+	if capsFrame then
+		if capsTitle then capsTitle:SetText("目标上限 |cff888888（先点一个技能或物品）|r") end
+		if capsNote then capsNote:SetText("") end
+		for _, eb in ipairs(capsBoxes or {}) do
+			eb:SetText("")
+			eb._key, eb._field = nil, nil
+		end
+		for _, slot in ipairs(capsSlots or {}) do
+			slot.lbl:Hide()
+			slot.eb:Hide()
+		end
+		S.RefreshCapsState()
+	end
+	if S.selAddBtn then S.selAddBtn:Hide() end
+end
+
+function S.OpenCaps(cat, name)
+	if name == nil then
+		name, cat = cat, nil
+	end
+	capsName = name
+	capsCat = cat or ((P.CapFieldsForName(name) == P.ITEM_CAP_FIELDS) and "item" or "spell")
+	S.hotName = name
+	if not capsFrame then return end
+	capsFrame:Show()
+
+	local unknown = false
+	local pool
+	local fields = (capsCat == "spell") and P.CAP_FIELDS or P.ITEM_CAP_FIELDS
+	if capsCat == "spell" then
+		pool = P.CapAllowed(name)
+	else
+		pool = P.ItemAffixSet(name)
+	end
+	unknown = (pool == nil)
+	local included = {}
+	for _, f in ipairs(fields) do
+		included[f.k] = unknown or pool[f.k] or (P.CapOf(name, f.k) ~= nil) or false
+	end
+	if LayoutCaps then LayoutCaps(fields, included) end
+
+	local lv = (capsCat == "spell") and RunLevelOf(name) or nil
+	local hintTxt = unknown and "（还没见过它的词条池，先全显示）" or "（只列它拥有的词条）"
+	capsTitle:SetText(string.format("目标上限 · |cffffffff%s|r%s |cff888888%s|r", tostring(name),
+		lv and string.format("（当前 %d 级）", lv) or "", hintTxt))
+	if capsTip then
+		if capsCat == "spell" then
+			capsTip:SetText("|cff888888留空 = 不限制；等级按「选完后的新等级」算|r")
+		else
+			capsTip:SetText("|cff888888留空 = 不限制；有对应人物属性的项按人物当前值判|r")
+		end
+	end
+
+	local parts = {}
+	if capsCat == "spell" then
+		local acc = (BDPickerDB.acc or {})[name]
+		if acc then
+			for _, f in ipairs(P.CAP_FIELDS) do
+				if acc[f.k] then
+					table.insert(parts, string.format("%s %d%%", f.label, math.floor(acc[f.k] + 0.5)))
+				end
+			end
+		end
+		capsNote:SetText(parts[1] and ("|cff888888本局属性统计：" .. table.concat(parts, " · ") .. "|r")
+			or "|cff666666本局还没统计数据|r")
+	else
+		for _, f in ipairs(P.ITEM_CAP_FIELDS) do
+			if P.CapOf(name, f.k) then
+				local cur = f.stat and P.RuneStat(f.stat)
+				if cur then table.insert(parts, string.format("%s 人物 %.1f%%", f.label, cur)) end
+			end
+		end
+		capsNote:SetText(parts[1] and ("|cff888888人物当前：" .. table.concat(parts, " · ") .. "|r")
+			or "|cff666666还没填上限|r")
+	end
+	S.RefreshCapsState()
+	SyncLevels(frame)
+end
+
+function S.Select(cat, name)
+	S.selected = { cat = cat, name = name }
+
+	if name == P.WILD then
+
+		if capsFrame then capsFrame:Hide() end
+		S.hotName, capsName = nil, nil
+	else
+		S.OpenCaps(cat, name)
+	end
+	if S.selAddBtn then
+		local kind = P.RuleKind(cat)
+		P.ApplyFont(S.selAddBtn.text, 11)
+		S.selAddBtn.text:SetText("加入优先级 · " .. tostring(name))
+		S.selAddBtn:Show()
+		S.selAddBtn._kind, S.selAddBtn._name = kind, name
+	end
+	S.Refresh()
+end
+
+local confirmFrame
+
+local function EnsureConfirmModal()
+	if confirmModal or not frame then return confirmModal end
+	local m = CreateFrame("Frame", "BDPickerConfirmModal", frame)
+	m._noSync = true
+	m:SetPoint("TOPLEFT", frame, "TOPLEFT", -2, 2)
+	m:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 2, -2)
+	m:EnableMouse(true)
+	m:EnableMouseWheel(true)
+
+	m:SetFrameStrata("FULLSCREEN_DIALOG")
+	m:SetFrameLevel(((frame and frame:GetFrameLevel()) or 600) + 150)
+	m:SetScript("OnMouseWheel", function() end)
+	m:Hide()
+	confirmModal = m
+	return m
+end
+
+local function HideConfirm()
+	if confirmFrame then confirmFrame:Hide() end
+	if confirmModal then confirmModal:Hide() end
+end
+
+local function EnsureConfirm()
+	if confirmFrame then return confirmFrame end
+	local f = CreateFrame("Frame", "BDPickerConfirm", frame)
+
+	f._noSync = true
+	f:SetWidth(400)
+	f:SetHeight(150)
+	f:SetPoint("CENTER", frame, "CENTER", 0, 30)
+	f:EnableMouse(true)
+	Skin(f)
+	f:SetBackdropColor(0.02, 0.02, 0.03, 1)
+	f:SetBackdropBorderColor(0.9, 0.78, 0.3, 1)
+
+	f.text = f:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(f.text, 12)
+	f.text:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -16)
+	f.text:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 58)
+	f.text:SetJustifyH("LEFT")
+	f.text:SetJustifyV("TOP")
+	f.text:SetTextColor(1, 1, 1)
+	f.text:SetText("")
+
+	local function mkBtn(label, w, isYes)
+		local b = CreateFrame("Button", nil, f)
+		b._noSync = true
+		b:SetWidth(w)
+		b:SetHeight(26)
+		Skin(b)
+		if isYes then
+			b:SetBackdropColor(0.32, 0.24, 0.08, 1)
+			b:SetBackdropBorderColor(0.95, 0.80, 0.25, 1)
+		else
+			b:SetBackdropColor(0.14, 0.14, 0.16, 1)
+			b:SetBackdropBorderColor(0.55, 0.55, 0.55, 1)
+		end
+
+		b:SetFrameLevel(f:GetFrameLevel() + 30)
+		b.text = b:CreateFontString(nil, "OVERLAY")
+		P.ApplyFont(b.text, 12)
+		b.text:SetPoint("CENTER", b, "CENTER", 0, 0)
+		b.text:SetText(label)
+		b.text:SetTextColor(1, 1, 1)
+		b:SetScript("OnEnter", function(self) self:SetBackdropBorderColor(1, 0.85, 0.2, 1) end)
+		b:SetScript("OnLeave", function(self)
+			if isYes then
+				self:SetBackdropBorderColor(0.95, 0.80, 0.25, 1)
+			else
+				self:SetBackdropBorderColor(0.55, 0.55, 0.55, 1)
+			end
+		end)
+		return b
+	end
+
+	local no = mkBtn("取消", 110, false)
+	no:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 14)
+	no:SetScript("OnClick", function()
+		HideConfirm()
+	end)
+	local yes = mkBtn("一起删掉", 130, true)
+	yes:SetPoint("BOTTOMRIGHT", no, "BOTTOMLEFT", -10, 0)
+	yes:SetScript("OnClick", function()
+		HideConfirm()
+		if f._onYes then f._onYes() end
+	end)
+
+	f:Hide()
+	confirmFrame = f
+	return f
+end
+
+function S.Confirm(text, onYes, onNo)
+	local f = EnsureConfirm()
+	f._onYes, f._onNo = onYes, onNo
+	local m = EnsureConfirmModal()
+	if m then
+		m:SetFrameLevel(((frame and frame:GetFrameLevel()) or 600) + 150)
+		m:Show()
+	end
+
+	f:SetFrameStrata("TOOLTIP")
+	f:SetFrameLevel(700)
+	if f.Raise then pcall(function() f:Raise() end) end
+	f.text:SetText(tostring(text or ""))
+	f:Show()
+	if PlaySound then pcall(PlaySound, "ig_mainmenu_button_click") end
+end
+
+function S.CloseConfirm()
+	HideConfirm()
+end
+
+function S.ConfirmState()
+	if not confirmFrame then return false, nil, nil, false end
+	local modalOn = (confirmModal and confirmModal:IsShown()) and true or false
+	return confirmFrame:IsShown() and true or false, confirmFrame._onYes, confirmFrame._onNo, modalOn
+end
+
+local function BuildCapsPanel()
+	if capsFrame then return capsFrame end
+	capsFrame = CreateFrame("Frame", "BDPickerCaps", frame)
+	capsFrame:SetPoint("TOPLEFT", frame, "TOPLEFT", RIGHT_X, -440)
+	capsFrame:SetWidth(RIGHT_W)
+	capsFrame:SetHeight(216)
+	Skin(capsFrame)
+	capsFrame:SetBackdropColor(0, 0, 0, 0.55)
+	capsFrame:Hide()
+
+	capsTitle = capsFrame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(capsTitle, 12, "OUTLINE")
+	capsTitle:SetPoint("TOPLEFT", capsFrame, "TOPLEFT", 12, -8)
+	capsTitle:SetWidth(RIGHT_W - 24)
+	capsTitle:SetJustifyH("LEFT")
+	capsTitle:SetText("目标上限")
+
+capsTip = capsFrame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(capsTip, 9)
+	capsTip:SetPoint("TOPRIGHT", capsFrame, "TOPRIGHT", -12, -10)
+	capsTip:SetWidth(360)
+	capsTip:SetJustifyH("RIGHT")
+	capsTip:SetText("|cff888888留空 = 不限制；等级按「选完后的新等级」算|r")
+
+	capsBoxes = {}
+	capsSlots = {}
+
+	local MAX_SLOTS = math.max(#P.CAP_FIELDS, #P.ITEM_CAP_FIELDS)
+	for i = 1, MAX_SLOTS do
+		local lbl = capsFrame:CreateFontString(nil, "OVERLAY")
+		P.ApplyFont(lbl, 10)
+		lbl:SetWidth(84)
+		lbl:SetJustifyH("RIGHT")
+		lbl:Hide()
+
+		local eb = CreateFrame("EditBox", nil, capsFrame)
+		eb:SetWidth(62)
+		eb:SetHeight(18)
+		eb:SetAutoFocus(false)
+		pcall(function() eb:SetNumeric(true) end)
+		P.ApplyFont(eb, 10)
+		eb:SetTextInsets(4, 4, 0, 0)
+		Skin(eb)
+		eb:SetBackdropColor(0, 0, 0, 0.6)
+		eb._key = nil
+		eb:SetScript("OnEnterPressed", function()
+			S.SaveCaps()
+			eb:ClearFocus()
+		end)
+		eb:SetScript("OnEscapePressed", function() eb:ClearFocus() end)
+		eb:SetScript("OnEnter", function(self)
+			local f = self._field
+			if not f then return end
+			P.TipShow(self, { { f.label .. (f.unit ~= "" and ("（" .. f.unit .. "）") or ""), 1, 1, 1 },
+				{ "留空 = 这一项不限制", 0.75, 0.75, 0.75 },
+				{ (capsCat == "spell") and "填了就到达后不再要这个技能（等级按选完后的新等级判断）"
+					or "填了就到达后不再要这件物品：有对应人物属性的项按人物当前属性判，其余按卡面数值判",
+					0.75, 0.75, 0.75 } })
+		end)
+		eb:SetScript("OnLeave", function() P.TipHide() end)
+		eb:Hide()
+		capsBoxes[i] = eb
+		capsSlots[i] = { lbl = lbl, eb = eb }
+	end
+
+	LayoutCaps = function(fields, included)
+		local shown = 0
+		local total = 0
+		for i, f in ipairs(fields or {}) do
+			local slot = capsSlots[i]
+			if slot then
+				total = i
+				slot.f = f
+				if included == nil or included[f.k] then
+					local col, rw = shown % 4, math.floor(shown / 4)
+					local x, y = 12 + col * 162, -36 - rw * 26
+					slot.lbl:SetText(f.label)
+					slot.lbl:ClearAllPoints()
+					slot.lbl:SetPoint("TOPLEFT", capsFrame, "TOPLEFT", x, y)
+					slot.eb._key, slot.eb._field = f.k, f
+					local v = capsName and P.CapOf(capsName, f.k)
+					slot.eb:SetText(v and tostring(v) or "")
+					slot.eb:ClearAllPoints()
+					slot.eb:SetPoint("TOPLEFT", capsFrame, "TOPLEFT", x + 88, y + 1)
+					slot.lbl:Show()
+					slot.eb:Show()
+					shown = shown + 1
+				else
+					slot.lbl:Hide()
+					slot.eb:Hide()
+					slot.eb._key, slot.eb._field = nil, nil
+				end
+			end
+		end
+		for i = total + 1, #(capsSlots or {}) do
+			local slot = capsSlots[i]
+			slot.f = nil
+			slot.lbl:Hide()
+			slot.eb:Hide()
+			slot.eb._key, slot.eb._field = nil, nil
+		end
+		local rows = math.max(1, math.ceil(math.max(shown, 1) / 4))
+
+		capsFrame:SetHeight(math.max(216, rows * 26 + 112))
+		if capsNote then
+			capsNote:ClearAllPoints()
+			capsNote:SetPoint("TOPLEFT", capsFrame, "TOPLEFT", 12, -36 - rows * 26 - 6)
+		end
+		if capBanish then
+			capBanish:ClearAllPoints()
+			capBanish:SetPoint("TOPLEFT", capsFrame, "TOPLEFT", 12, -36 - rows * 26 - 30)
+		end
+	end
+	S.LayoutCaps = LayoutCaps
+
+	capsNote = capsFrame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(capsNote, 10)
+	capsNote:SetPoint("TOPLEFT", capsFrame, "TOPLEFT", 12, -114)
+	capsNote:SetWidth(RIGHT_W - 24)
+	capsNote:SetJustifyH("LEFT")
+	capsNote:SetText("")
+
+	capBanish = CreateFrame("Button", nil, capsFrame)
+	capBanish:SetWidth(18)
+	capBanish:SetHeight(18)
+	capBanish:SetPoint("TOPLEFT", capsFrame, "TOPLEFT", 12, -88)
+	capBanish.bg = capBanish:CreateTexture(nil, "BACKGROUND")
+	capBanish.bg:SetAllPoints(capBanish)
+	capBanish.bg:SetTexture(1, 1, 1, 0.12)
+	capBanish.mark = capBanish:CreateTexture(nil, "ARTWORK")
+	capBanish.mark:SetPoint("TOPLEFT", capBanish, "TOPLEFT", 3, -3)
+	capBanish.mark:SetPoint("BOTTOMRIGHT", capBanish, "BOTTOMRIGHT", -3, 3)
+	capBanish.mark:SetTexture(0.2, 1, 0.2, 0.9)
+	capBanish.label = capsFrame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(capBanish.label, 10)
+	capBanish.label:SetPoint("LEFT", capBanish, "RIGHT", 5, 0)
+	capBanish.label:SetJustifyH("LEFT")
+	capBanish.label:SetText("|cff555555自动放逐（先填上限）|r")
+	capBanish:SetScript("OnClick", function()
+		if not capsName then
+			P.Print("先在左下的目录或构筑里点一个技能或物品")
+			return
+		end
+		if not P.CapBanish(capsName) and not P.HasCap(capsName) then
+			P.Print("先给这个技能填至少一项上限并保存，自动放逐才能开")
+			S.RefreshCapsState()
+			return
+		end
+		local ok, err = P.SetCapBanish(capsName, not P.CapBanish(capsName))
+		if not ok then P.Print(err or "没开成") end
+		S.RefreshCapsState()
+	end)
+	capBanish:SetScript("OnEnter", function(self)
+		P.TipShow(self, {
+			{ "自动放逐", 1, 1, 1 },
+			{ "到了这个技能的目标上限之后，再刷到它的卡、又没有更优选择，就自动放逐这张卡", 0.8, 0.8, 0.8 },
+			{ "利用服务器给的放逐次数（卡片界面右下「放逐 N」），次数用完就不会放逐", 0.7, 0.7, 0.7 },
+			{ "没填任何上限时不能勾（勾了也没意义：永远不会达到目标）", 0.7, 0.7, 0.7 },
+		})
+	end)
+	capBanish:SetScript("OnLeave", function() P.TipHide() end)
+
+	local save = MakeButton(capsFrame, 76, 20, "保存上限", function() S.SaveCaps() end)
+	save:SetPoint("BOTTOMLEFT", capsFrame, "BOTTOMLEFT", 12, 10)
+	local clear = MakeButton(capsFrame, 76, 20, "清空上限", function()
+		if not capsName then P.Print("先点一个技能") return end
+		BDPickerDB.caps[capsName] = nil
+		for _, eb in ipairs(capsBoxes or {}) do eb:SetText("") end
+		P.Print("已清空 " .. tostring(capsName) .. " 的目标")
+		S.OpenCaps(capsCat, capsName)
+		S.Refresh()
+	end)
+	clear:SetPoint("BOTTOMLEFT", capsFrame, "BOTTOMLEFT", 96, 10)
+	local deselect = MakeButton(capsFrame, 88, 20, "取消选择", function()
+		S.CloseCaps()
+		S.Refresh()
+	end)
+	deselect:SetPoint("BOTTOMRIGHT", capsFrame, "BOTTOMRIGHT", -12, 10)
+	return capsFrame
+end
+
+function S.Build()
+	if frame then return end
+	frame = CreateFrame("Frame", "BDPickerSettings", UIParent)
+	frame:SetWidth(FRAME_W)
+	frame:SetHeight(FRAME_H)
+	frame:SetFrameStrata("FULLSCREEN_DIALOG")
+	frame:SetFrameLevel(600)
+	frame:EnableMouse(false)
+	frame:SetMovable(true)
+	frame:SetClampedToScreen(true)
+	Skin(frame)
+	frame:Hide()
+	if AZS_SetOnTopOfScreens then AZS_SetOnTopOfScreens("BDPickerSettings", true) end
+	if tinsert and UISpecialFrames then tinsert(UISpecialFrames, "BDPickerSettings") end
+
+	S.ApplyScale()
+
+	do
+		local pos = BDPickerDB and BDPickerDB.winPos
+		frame:ClearAllPoints()
+		if pos and pos.point and pos.rel then
+			frame:SetPoint(pos.point, UIParent, pos.rel, pos.x or 0, pos.y or 0)
+		elseif pos and pos.point == "TOPLEFT" then
+
+			frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", pos.x or 0, pos.y or 0)
+		else
+
+			frame:SetPoint("CENTER", UIParent, "CENTER", 0, 10)
+		end
+	end
+
+	titleBar = CreateFrame("Button", nil, frame)
+	titleBar:SetWidth(FRAME_W - 32)
+	titleBar:SetHeight(28)
+	titleBar:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+	titleBar:EnableMouse(true)
+	titleBar:RegisterForDrag("LeftButton")
+	titleBar:SetScript("OnDragStart", function(self)
+		if not frame then return end
+		self._moving = true
+		frame:StartMoving()
+	end)
+	titleBar:SetScript("OnDragStop", function(self)
+		if not frame then return end
+		self._moving = nil
+		frame:StopMovingOrSizing()
+		if S.SavePos then S.SavePos() end
+	end)
+	titleBar:SetScript("OnMouseUp", function(self)
+		if self._moving and frame then
+			self._moving = nil
+			frame:StopMovingOrSizing()
+			if S.SavePos then S.SavePos() end
+		end
+	end)
+	titleBar:SetScript("OnMouseDown", function(self)
+		if frame and frame.SetMovable then frame:SetMovable(true) end
+	end)
+
+	local title = titleBar:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(title, 14, "OUTLINE")
+	title:SetPoint("TOPLEFT", titleBar, "TOPLEFT", 14, -8)
+	title:SetText("|cff00ff88BDPicker|r  设置   |cff888888v" .. (P.VERSION or "") .. "   By LeonLin|r")
+
+	local moveHint = titleBar:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(moveHint, 10)
+	moveHint:SetPoint("TOPRIGHT", titleBar, "TOPRIGHT", -40, -10)
+	moveHint:SetJustifyH("RIGHT")
+	moveHint:SetText("|cff8d8878拖标题栏移动 · 右下角拖动缩放|r")
+
+	local accent = frame:CreateTexture(nil, "ARTWORK")
+	accent:SetTexture(WARM[1], WARM[2], WARM[3], 0.85)
+	accent:SetPoint("TOPLEFT", frame, "TOPLEFT", 3, -29)
+	accent:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -3, -29)
+	accent:SetHeight(1)
+
+	local close = MakeButton(frame, 22, 22, "X", function() ClosePopup(); frame:Hide() end)
+	close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -8, -4)
+
+	local tabBar = frame:CreateTexture(nil, "BACKGROUND")
+	tabBar:SetTexture(1, 1, 1, 0.05)
+	tabBar:SetPoint("TOPLEFT", frame, "TOPLEFT", 3, -30)
+	tabBar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -3, -30)
+	tabBar:SetHeight(26)
+
+	tabBuild = MakeButton(frame, 118, 26, "构筑方案", function() ClosePopup(); S.SetTab("build") end)
+	tabBuild:SetPoint("TOPLEFT", frame, "TOPLEFT", 6, -30)
+	tabAffix = MakeButton(frame, 118, 26, "功能开关", function() ClosePopup(); S.SetTab("affix") end)
+	tabAffix:SetPoint("TOPLEFT", frame, "TOPLEFT", 126, -30)
+
+	S.tabUnder = {}
+	for i, b in ipairs({ tabBuild, tabAffix }) do
+		local u = b:CreateTexture(nil, "OVERLAY")
+		u:SetTexture(WARM[1], WARM[2], WARM[3], 1)
+		u:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 2, 1)
+		u:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -2, 1)
+		u:SetHeight(2)
+		u:Hide()
+		S.tabUnder[i] = u
+		b:SetScript("OnEnter", function(self) self:SetBackdropColor(0.3, 0.26, 0.12, 0.98) end)
+		b:SetScript("OnLeave", function() S.Refresh() end)
+	end
+
+	local bdHead = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(bdHead, 11)
+	bdHead:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, -72)
+	bdHead:SetWidth(LEFT_W)
+	bdHead:SetJustifyH("LEFT")
+	bdHead:SetText("构筑方案 |cff888888（双击名字可改名 · 先选方案再排优先级）|r")
+
+	bdList = MakeScrollList(frame, LEFT_W, 126, ROW_H, function(row, data, idx)
+		if not row.text then
+			row.text = row:CreateFontString(nil, "OVERLAY")
+			P.ApplyFont(row.text, 11)
+			row.text:SetPoint("LEFT", row, "LEFT", 8, 0)
+			row.text:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+			row.text:SetJustifyH("LEFT")
+			row.mark = row:CreateTexture(nil, "OVERLAY")
+			row.mark:SetWidth(3)
+			row.mark:SetHeight(ROW_H - 4)
+			row.mark:SetPoint("LEFT", row, "LEFT", 1, 0)
+			row.mark:SetTexture(0.3, 1, 0.3, 1)
+			row.mark:Hide()
+		end
+		if row.nameBox and row.nameBox:IsShown() then
+			row.nameBox:Hide()
+			row.text:Show()
+		end
+		local real = bdMap[idx] or idx
+		local cur = (BDPickerDB.buildIdx or 1) == real
+		row.text:SetText((cur and "|cff44ff44" or "|cffcccccc") .. tostring(data.name) .. "|r")
+		if cur then row.mark:Show() else row.mark:Hide() end
+		row.bg:SetTexture(1, 1, 1, cur and 0.12 or 0.05)
+		row:SetScript("OnClick", function(self)
+			local now = GetTime()
+			local dbl = (S.bdClickIdx == idx) and (now - (S.bdClickAt or 0) <= 0.5)
+			S.bdClickIdx, S.bdClickAt = idx, (dbl and nil) or now
+			if dbl and S.StartBuildRename then
+				S.StartBuildRename(self, real)
+				return
+			end
+			if P.SwitchBuild(real) then S.Refresh() end
+		end)
+		row:SetScript("OnEnter", function(self)
+			self.bg:SetTexture(1, 1, 1, 0.18)
+			P.TipShow(self, {
+				{ "构筑方案：" .. tostring(data.name), 1, 1, 1 },
+				{ string.format("这套方案里有 %d 条优先级规则", #(data.rules or {})), 0.75, 0.75, 0.75 },
+				{ "点击 = 切到这套方案来编辑；局内选卡会按当前方案判定", 0.75, 0.75, 0.75 },
+				{ "双击名字 = 改名（回车确认，Esc 放弃）", 0.75, 0.75, 0.75 },
+			})
+		end)
+		row:SetScript("OnLeave", function(self)
+			self.bg:SetTexture(1, 1, 1, cur and 0.12 or 0.05)
+			P.TipHide()
+		end)
+		row:Show()
+	end)
+	bdList.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, -88)
+
+	local newBtn = MakeButton(frame, 76, 20, "新建", function()
+		P.AddBuild()
+		S.Refresh()
+	end)
+	newBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, -218)
+	local copyBtn = MakeButton(frame, 76, 20, "复制", function()
+		P.DuplicateBuild()
+		S.Refresh()
+	end)
+	copyBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 86, -218)
+	local delBtn = MakeButton(frame, 76, 20, "删除", function()
+		if P.RemoveBuild() then
+			P.Print("已删除当前构筑方案")
+			S.Refresh()
+		else
+			P.Print("至少要留一个构筑方案")
+		end
+	end)
+	delBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 172, -218)
+
+	tabCats = {}
+	for i, c in ipairs(P.CATS) do
+		local b = MakeButton(frame, 55, 18, c.label, function()
+			ClosePopup()
+			if category ~= c.key then S.CloseCaps() end
+			category = c.key
+			S.Refresh()
+		end)
+		b:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + (i - 1) * 57, -244)
+		tabCats[i] = b
+	end
+
+	searchBox = CreateFrame("EditBox", nil, frame)
+	searchBox:SetWidth(140)
+	searchBox:SetHeight(18)
+	searchBox:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, -268)
+	searchBox:SetAutoFocus(false)
+	P.ApplyFont(searchBox, 10)
+	searchBox:SetTextInsets(6, 6, 0, 0)
+	Skin(searchBox)
+	searchBox:SetBackdropColor(0, 0, 0, 0.6)
+	searchBox:SetText("")
+	searchBox:SetScript("OnTextChanged", function(self) S.RefreshCatalog(self:GetText() or "") end)
+	searchBox:SetScript("OnEscapePressed", function(self) self:SetText(""); self:ClearFocus() end)
+
+	classLabel = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(classLabel, 10)
+	classLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 148, -269)
+	classLabel:SetWidth(102)
+	classLabel:SetJustifyH("LEFT")
+	classLabel:SetText("")
+
+	catalogList = MakeScrollList(frame, LEFT_W, 150, 22, function(row, data, idx)
+		if not row.icon then
+			row.icon = AttachIcon(row, 18)
+			row.icon:SetPoint("LEFT", row, "LEFT", 4, 0)
+			row.text = row:CreateFontString(nil, "OVERLAY")
+			P.ApplyFont(row.text, 10)
+			row.text:SetPoint("LEFT", row, "LEFT", 28, 0)
+			row.text:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+			row.text:SetJustifyH("LEFT")
+		end
+		row.icon:SetTexture(P.IconPath(data.icon))
+		local st = P.StateOf(data.name, category)
+
+		local tag = (st == "build") and "  |cff44ff44构筑|r" or ""
+		row.text:SetText(string.format("|cff%s%s|r%s", data.hex or "ffffff", data.name, tag))
+		row:SetScript("OnClick", function()
+			ClosePopup()
+
+			local inList = (P.StateOf(data.name, category) ~= nil)
+			local nr = #P.RulesForName(P.RuleKind(category), data.name)
+			if inList and nr > 0 then
+				S.Confirm(string.format("「%s」要从构筑里移出了。\n优先级规则里还有 %d 条关于它——规则不能指向不在构筑里的东西，\n所以只能一起删掉，或者先不删（取消）。",
+					tostring(data.name), nr),
+					function()
+						local k = P.RemoveRulesForName(P.RuleKind(category), data.name)
+						P.ToggleRun(data.name, category)
+						P.Print(string.format("已移出 %s，并删掉 %d 条对应规则", tostring(data.name), k))
+						S.Refresh()
+					end)
+				return
+			end
+			P.ToggleRun(data.name, category)
+			S.Refresh()
+		end)
+		row:SetScript("OnEnter", function(self)
+			self.bg:SetTexture(1, 1, 1, 0.16)
+			local lines = {}
+			table.insert(lines, { string.format("|cff%s%s|r", data.hex or "ffffff", data.name), 1, 1, 1 })
+			if data.wild then
+				table.insert(lines, { "|cffffcc00代表这一类里的任何一项|r", 1, 0.85, 0.25 })
+				table.insert(lines, { "给它加优先级 = 一条对整类生效的通配规则；稀有度 / 词条 / 次数照样能收窄", 0.8, 0.8, 0.8 })
+				table.insert(lines, { "它只代表「构筑里的名额」，不代替单个技能，所以不给它设目标上限", 0.75, 0.75, 0.75 })
+			end
+			if data.group then
+				table.insert(lines, { data.group .. " · " .. P.CatLabel(category), 0.7, 0.7, 0.7 })
+			end
+			if category == "spell" then
+				local pool = P.KnownPool(data.name)
+				if pool then
+					local names = {}
+					for _, code in ipairs({ "d", "m", "a", "c", "k", "u", "t", "h", "b" }) do
+						if pool[code] then table.insert(names, P.LINE_CN[code] or code) end
+					end
+					table.insert(lines, { "见过词条：" .. table.concat(names, " · "), 0.4, 0.9, 1 })
+				else
+					table.insert(lines, { "见过词条：还没有记录（打过一次这个技能的卡就会学习）", 0.6, 0.6, 0.6 })
+				end
+			end
+			table.insert(lines, { st and "|cffff8888再点一次 = 从构筑里清空（列表里消失）|r"
+				or "|cff88ff88点一下 = 加进构筑（下面列表里出现）|r" })
+			if category == "spell" then pcall(P.WithSpellFacts, lines, data.name) end
+			P.TipShow(self, lines)
+		end)
+		row:SetScript("OnLeave", function(self)
+			self.bg:SetTexture(1, 1, 1, 0.05)
+			P.TipHide()
+		end)
+		row:Show()
+	end)
+	catalogList.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, -288)
+
+	buildHeader = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(buildHeader, 11)
+	buildHeader:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, -444)
+	buildHeader:SetWidth(LEFT_W)
+	buildHeader:SetJustifyH("LEFT")
+	buildHeader:SetText("构筑 · 技能")
+
+	buildList = MakeScrollList(frame, LEFT_W, 6 * ROW_H, ROW_H, function(row, data, idx)
+		if not row.icon then
+			row.icon = AttachIcon(row, 18)
+			row.icon:SetPoint("LEFT", row, "LEFT", 4, 0)
+			row.text = row:CreateFontString(nil, "OVERLAY")
+			P.ApplyFont(row.text, 10)
+			row.text:SetPoint("LEFT", row, "LEFT", 28, 0)
+			row.text:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+			row.text:SetJustifyH("LEFT")
+			row.mark = row:CreateTexture(nil, "OVERLAY")
+			row.mark:SetWidth(3)
+			row.mark:SetHeight(ROW_H - 4)
+			row.mark:SetPoint("LEFT", row, "LEFT", 1, 0)
+			row.mark:SetTexture(1, 0.35, 0.3, 1)
+			row.mark:Hide()
+
+		end
+		row.icon:SetTexture(P.IconPath(data.icon or P.IconFor(P.RuleKind(category), data.name)))
+		local cap =P.CapSummary(data.name)
+		local hasCap = cap ~= "" and cap ~= "不限"
+		local hot = S.selected and S.selected.name == data.name and S.selected.cat == category
+		local hasRule = false
+		for _, r in ipairs(BDPickerDB.rules or {}) do
+			if (r.kind or "spell") == P.RuleKind(category) and r.name and
+				((r.name == P.WILD and data.name ~= P.WILD) or
+				 string.find(tostring(data.name), tostring(r.name), 1, true)) then
+				hasRule = true
+				break
+			end
+		end
+		local dim = "ffffe0a0"
+		row.text:SetText(string.format("|c%s%s|r%s%s%s", dim, tostring(data.name),
+			data.rank and string.format(" |cff888888Lv%d|r", data.rank) or "",
+hasCap and ("  |cff66ccff" .. cap .. "|r") or "",
+			hasRule and "  |cff88ff88已入规则|r" or ""))
+		if hot then row.mark:Show() else row.mark:Hide() end
+		row._hot = hot
+
+		local dragging = (S.drag and S.drag.name == data.name)
+		row.bg:SetTexture(1, 1, 1, (dragging and 0.30) or (hot and 0.16 or 0.05))
+		row:SetScript("OnClick", function()
+		ClosePopup()
+			S.Select(category, data.name)
+		end)
+
+		row:SetScript("OnMouseDown", function()
+			if data.state ~= "build" then return end
+			S.StartBuildDrag(category, data.name)
+		end)
+		row:SetScript("OnEnter", function(self)
+			self.bg:SetTexture(1, 1, 1, 0.2)
+			local lines = {
+				{ tostring(data.name) .. (data.rank and ("  当前 " .. data.rank .. " 级") or ""), 1, 1, 1 },
+			}
+do
+		table.insert(lines, { "目标：" .. ((hasCap and cap) or "未设置（等于不限制）"), 0.5, 0.85, 1 })
+			end
+			table.insert(lines, { hasRule and "这条已经在优先级规则里了" or "点行本身 = 选中它，再去右上点「加入优先级」",
+				0.75, 0.75, 0.75 })
+			if category == "spell" then pcall(P.WithSpellFacts, lines, data.name) end
+			P.TipShow(self, lines)
+		end)
+		row:SetScript("OnLeave", function(self)
+			self.bg:SetTexture(1, 1, 1, (hot and 0.16 or 0.05))
+			P.TipHide()
+		end)
+		row:Show()
+	end)
+	buildList.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, -460)
+
+	local rhead = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(rhead, 12, "OUTLINE")
+	rhead:SetPoint("TOPLEFT", frame, "TOPLEFT", RIGHT_X, -72)
+	rhead:SetWidth(RIGHT_W)
+	rhead:SetJustifyH("LEFT")
+	rhead:SetText("优先级规则")
+	S.ruleHead = rhead
+
+	local rhint = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(rhint, 10)
+	rhint:SetPoint("TOPLEFT", frame, "TOPLEFT", RIGHT_X, -92)
+	rhint:SetWidth(RIGHT_W)
+	rhint:SetHeight(24)
+	rhint:SetJustifyH("LEFT")
+rhint:SetText("|cff888888从上到下 = 优先高→低，第一条命中的生效；技能规则与物品规则分开排、互不影响；点蓝格 = 稀有度，点橙格 = 词条，按住某一行 0.3 秒就能拖着重排优先级（↑↓ 也行），× 删除|r")
+
+local dragWatch
+
+function S.StartBuildDrag(cat, name)
+	if not name then return end
+
+	if P.StateOf(name, cat) ~= "build" then return end
+	local function endDrag()
+		if not S.drag then return end
+		S.drag = nil
+		if S.RefreshBuilds then S.RefreshBuilds() end
+		if P.OnDBChanged then pcall(P.OnDBChanged) end
+	end
+
+	S.drag = { cat = cat, name = name }
+
+	if not dragWatch then
+		dragWatch = CreateFrame("Frame")
+		dragWatch._noSync = true
+		dragWatch:SetScript("OnUpdate", function()
+			if not S.drag then
+				dragWatch:Hide()
+				return
+			end
+
+			local down = false
+			if IsMouseButtonDown then
+				local ok, v = pcall(IsMouseButtonDown, "LeftButton")
+				down = (ok and v) and true or false
+			else
+				down = true
+			end
+			if not down then
+				dragWatch:Hide()
+				endDrag()
+				return
+			end
+			if not buildList or not MouseIsOver then return end
+			local rows, firstIdx = buildList.rows, math.floor(buildList.offset / ROW_H) + 1
+			for i, r in ipairs(rows) do
+				if r:IsShown() then
+					local ok, hover = pcall(MouseIsOver, r)
+					if ok and hover then
+						local idx = firstIdx + i - 1
+						local target = buildList.items[idx]
+						if target and target.name and target.state == "build" and
+							target.name ~= S.drag.name then
+							if P.MoveFocus(S.drag.cat, S.drag.name, target.name) then
+								S.RefreshBuilds()
+							end
+						end
+						break
+					end
+				end
+			end
+		end)
+	end
+	dragWatch:Show()
+end
+
+function S.EndBuildDrag()
+	S.drag = nil
+	if dragWatch then dragWatch:Hide() end
+end
+
+local ruleDragWatch
+
+function S.StartRuleDrag(fromIdx)
+	if not fromIdx then return end
+	if S.ruleDrag then return end
+	S.ruleDrag = { idx = fromIdx, at = (GetTime and GetTime() or 0), active = false }
+	if not ruleDragWatch then
+		ruleDragWatch = CreateFrame("Frame")
+		ruleDragWatch._noSync = true
+		ruleDragWatch:SetScript("OnUpdate", function()
+			local d = S.ruleDrag
+			if not d then ruleDragWatch:Hide(); return end
+			local down = true
+			if IsMouseButtonDown then
+				local ok, v = pcall(IsMouseButtonDown, "LeftButton")
+				down = (ok and v) and true or false
+			end
+			if not down then
+				if d.active then S.EndRuleDrag() else S.ruleDrag = nil; ruleDragWatch:Hide() end
+				return
+			end
+			local now = (GetTime and GetTime() or 0)
+			if not d.active then
+				if now - (d.at or 0) < 0.3 then return end
+				d.active = true
+				if P.TipHide then pcall(P.TipHide) end
+				if S.RefreshRules then S.RefreshRules() end
+			end
+			if not ruleList or not MouseIsOver then return end
+			local rows = ruleList.rows
+			local firstIdx = math.floor((ruleList.offset or 0) / ROW_H) + 1
+			for i, r in ipairs(rows) do
+				if r:IsShown() then
+					local ok, hover = pcall(MouseIsOver, r)
+					if ok and hover then
+						local view = ruleList.items[firstIdx + i - 1]
+						if view and view.idx and view.idx ~= d.idx then
+							if P.MoveRuleTo(d.idx, view.idx) then
+								d.idx = view.idx
+								if P.Rescore then pcall(P.Rescore) end
+								if S.RefreshRules then S.RefreshRules() end
+							end
+						end
+						break
+					end
+				end
+			end
+		end)
+	end
+	ruleDragWatch:Show()
+end
+
+function S.EndRuleDrag()
+	local was = S.ruleDrag and S.ruleDrag.active
+	S.ruleDrag = nil
+	if ruleDragWatch then ruleDragWatch:Hide() end
+	if was then
+		if S.RefreshRules then S.RefreshRules() end
+		if P.OnDBChanged then pcall(P.OnDBChanged) end
+	end
+end
+
+	S.selAddBtn = MakeButton(frame, 236, 20, "加入优先级", function()
+		local kind, name = S.selAddBtn._kind, S.selAddBtn._name
+		if not name then return end
+		local ok, msg = P.AddRule(kind, name)
+		if ok then
+			P.Print(string.format("已把 %s 加入优先级规则", tostring(name)))
+			S.Refresh()
+		else
+			P.Print("没加上：" .. tostring(msg or "未知原因"))
+		end
+	end)
+	S.selAddBtn:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -14, -70)
+	S.selAddBtn:Hide()
+	S.selAddBtn:SetScript("OnEnter", function(self)
+		self:SetBackdropBorderColor(0.9, 0.8, 0.3, 1)
+		P.TipShow(self, {
+			{ "加入优先级", 1, 1, 1 },
+			{ "把左下「构筑」里选中的那一条加成一条优先级规则（默认 任意稀有度 / 不限词条）", 0.8, 0.8, 0.8 },
+			{ "加完在下面列表里调稀有度、词条和先后顺序", 0.75, 0.75, 0.75 },
+		})
+	end)
+	S.selAddBtn:SetScript("OnLeave", function(self)
+		self:SetBackdropBorderColor(0.32, 0.32, 0.32, 1)
+		P.TipHide()
+	end)
+
+ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
+
+	local rule = (type(data) == "table" and data.rule) or data
+	local ridx = (type(data) == "table" and data.idx) or idx
+		if not row.num then
+			row.num = row:CreateFontString(nil, "OVERLAY")
+			P.ApplyFont(row.num, 11)
+			row.num:SetPoint("LEFT", row, "LEFT", 4, 0)
+			row.num:SetWidth(18)
+
+			row.icon = AttachIcon(row, 16)
+			row.icon:SetPoint("LEFT", row, "LEFT", 22, 0)
+
+			row.kind = row:CreateFontString(nil, "OVERLAY")
+			P.ApplyFont(row.kind, 10)
+			row.kind:SetPoint("LEFT", row, "LEFT", 42, 0)
+			row.kind:SetWidth(60)
+
+			row.name = row:CreateFontString(nil, "OVERLAY")
+			P.ApplyFont(row.name, 11)
+			row.name:SetPoint("LEFT", row, "LEFT", 104, 0)
+			row.name:SetWidth(120)
+			row.name:SetJustifyH("LEFT")
+
+			row.rarityBtn = MakeButton(row, 62, 18, "不限", function() end)
+			row.rarityBtn:SetPoint("LEFT", row, "LEFT", 228, 0)
+
+			row.affixBtn = MakeButton(row, 90, 18, "不限", function() end)
+			row.affixBtn:SetPoint("LEFT", row, "LEFT", 294, 0)
+
+			row.up = MakeButton(row, 20, 18, "↑", function() end)
+			row.up:SetPoint("LEFT", row, "LEFT", 390, 0)
+			row.down = MakeButton(row, 20, 18, "↓", function() end)
+			row.down:SetPoint("LEFT", row, "LEFT", 412, 0)
+			row.del = MakeButton(row, 20, 18, "×", function() end)
+			row.del:SetPoint("LEFT", row, "LEFT", 434, 0)
+
+			row.picksBtn = MakeButton(row, 46, 18, "∞", function() end)
+			row.picksBtn:SetPoint("LEFT", row, "LEFT", 464, 0)
+
+			row.copyBtn = MakeButton(row, 44, 18, "复制", function() end)
+			row.copyBtn:SetPoint("LEFT", row, "LEFT", 514, 0)
+			SyncLevels(row)
+		end
+		row.idx = ridx
+		row.num:SetText(idx)
+		row.kind:SetText(rule.kind == "spell" and "|cff66ccff技能|r" or "|cffffcc66装备|r")
+		row.icon:SetTexture(P.IconPath(P.IconFor(rule.kind == "item" and "item" or "spell", rule.name)))
+		row.name:SetText(rule.name)
+
+		local hot = false
+		do
+			local sel = S.selected
+			if sel and sel.name and (rule.kind or "spell") == P.RuleKind(sel.cat)
+				and string.find(tostring(rule.name), tostring(sel.name), 1, true) then
+				hot = true
+			elseif S.hotName and (rule.kind or "spell") == "spell"
+				and string.find(tostring(rule.name), tostring(S.hotName), 1, true) then
+				hot = true
+			end
+		end
+		if not row.mark then
+			row.mark = row:CreateTexture(nil, "OVERLAY")
+			row.mark:SetWidth(3)
+			row.mark:SetHeight(ROW_H - 4)
+			row.mark:SetPoint("LEFT", row, "LEFT", 1, 0)
+			row.mark:SetTexture(1, 0.35, 0.3, 1)
+		end
+		if hot then row.mark:Show() else row.mark:Hide() end
+		row._hot = hot
+		local dragging = S.ruleDrag and S.ruleDrag.active and S.ruleDrag.idx == ridx
+		row.bg:SetTexture(1, 1, 1, dragging and 0.30 or (hot and 0.13 or 0.05))
+		row.rarityBtn.text:SetText(P.RarityLabel(rule.rarity))
+		row.affixBtn.text:SetText(rule.affix or "不限")
+		row.rarityBtn:SetScript("OnClick", function()
+			OpenPopup(row.rarityBtn, P.RarityOptions(), function(v) P.SetRuleRarity(row.idx, v) end)
+		end)
+
+		do
+			local picks = tonumber(rule.picks) or 0
+			row.picksBtn._picks = picks
+			row.picksBtn.text:SetText(picks > 0 and tostring(picks) or "∞")
+			row.picksBtn.text:SetTextColor(1, 1, 1)
+			row.picksBtn:SetScript("OnClick", function(self)
+				OpenPicksBox(self, row.idx, picks)
+			end)
+			row.picksBtn:SetScript("OnEnter", function(self)
+				self:SetBackdropBorderColor(0.9, 0.8, 0.3, 1)
+				P.TipShow(self, {
+					{ "选择次数", 1, 1, 1 },
+					{ picks > 0 and string.format("这条规则最多用 %d 次，用满后自动让位给下面那一条。", picks)
+						or "现在不限次数（∞）。点一下可以直接输入数字，留空就是无限。", 0.8, 0.8, 0.8 },
+					{ "技能按本局等级算用了几次，装备按本局拿过几次算。", 0.75, 0.75, 0.75 },
+				})
+			end)
+			row.picksBtn:SetScript("OnLeave", function(self)
+				self:SetBackdropBorderColor(0.32, 0.32, 0.32, 1)
+				P.TipHide()
+			end)
+		end
+		row.copyBtn:SetScript("OnClick", function()
+			ClosePopup()
+			local ok, at = P.CopyRule(row.idx)
+			if ok then
+				P.Print(string.format("已复制规则到第 %d 条（次数默认 ∞）", at or (row.idx + 1)))
+				S.Refresh()
+			end
+		end)
+		row.copyBtn:SetScript("OnEnter", function(self)
+			self:SetBackdropBorderColor(0.9, 0.8, 0.3, 1)
+			P.TipShow(self, {
+				{ "复制这条规则", 1, 1, 1 },
+				{ "在它下面插入一条一模一样的（名字/稀有度/词条都保留，次数重置为 ∞），改改就能当第二条用。", 0.8, 0.8, 0.8 },
+			})
+		end)
+		row.copyBtn:SetScript("OnLeave", function(self)
+			self:SetBackdropBorderColor(0.32, 0.32, 0.32, 1)
+			P.TipHide()
+		end)
+		row.affixBtn:SetScript("OnClick", function()
+			OpenPopup(row.affixBtn, P.AffixOptions(rule.kind, rule.name), function(v) P.SetRuleAffix(row.idx, v) end)
+		end)
+		row.up:SetScript("OnClick", function() ClosePopup(); P.MoveRule(row.idx, -1) end)
+		row.down:SetScript("OnClick", function() ClosePopup(); P.MoveRule(row.idx, 1) end)
+		row.del:SetScript("OnClick", function() ClosePopup(); P.RemoveRule(row.idx) end)
+
+		row:SetScript("OnMouseDown", function(self, button)
+			if button == "LeftButton" then S.StartRuleDrag(self.idx) end
+		end)
+		row:SetScript("OnMouseUp", function(self, button)
+			if button == "LeftButton" then S.EndRuleDrag() end
+		end)
+		row:SetScript("OnEnter", function(self)
+			self.bg:SetTexture(1, 1, 1, 0.2)
+			local lines = {}
+			table.insert(lines, { string.format("第 %d 优先级：%s", idx, P.RuleText(rule)), 1, 1, 1 })
+			table.insert(lines, { "卡片同时满足「名字 + 稀有度（可不限）+ 词条（可不限）」时按这条加分。", 0.75, 0.75, 0.75 })
+			table.insert(lines, { "越靠上分越高；多条都能命中时只有最上面那条生效。", 0.75, 0.75, 0.75 })
+			P.TipShow(self, lines)
+		end)
+		row:SetScript("OnLeave", function(self)
+			self.bg:SetTexture(1, 1, 1, row._hot and 0.13 or 0.05)
+			P.TipHide()
+		end)
+		row:Show()
+	end)
+	ruleList.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", RIGHT_X, -116)
+
+	bdInfo = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(bdInfo, 10)
+	bdInfo:SetPoint("TOPLEFT", frame, "TOPLEFT", RIGHT_X, -418)
+	bdInfo:SetWidth(RIGHT_W)
+	bdInfo:SetJustifyH("LEFT")
+	bdInfo:SetText("")
+
+	BuildCapsPanel()
+
+	local function AffixRows(n) return math.max(1, math.ceil(n / AFFIX_COLS)) end
+	local function AffixBottom(y0, n) return y0 - 22 - (AffixRows(n) - 1) * 22 - 18 end
+
+	local SKILL_Y = -72
+	S.skillGrid = BuildAffixGrid("spell", P.SKILL_AFFIX_ORDER, SKILL_Y)
+	local ITEM_Y = AffixBottom(SKILL_Y, #P.SKILL_AFFIX_ORDER) - 16
+	S.itemGrid = BuildAffixGrid("item", P.ITEM_AFFIX_ORDER, ITEM_Y)
+
+	local SEC_Y = AffixBottom(ITEM_Y, #P.ITEM_AFFIX_ORDER) - 22
+	local AUTO_Y = SEC_Y - 24
+	local AUTO2_Y = AUTO_Y - 28
+	local COLOR_Y = AUTO2_Y - 30
+	local HINT1_Y = COLOR_Y - 30
+	local HINT2_Y = HINT1_Y - 24
+
+	local secHead = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(secHead, 11, "OUTLINE")
+	secHead:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, SEC_Y)
+	secHead:SetWidth(FRAME_W - 60)
+	secHead:SetJustifyH("LEFT")
+	secHead:SetText("|cffffe0a0功能开关|r|cff888888 —— 看见牌之后要不要插件自己动手|r")
+
+	local chk1 = MakeCheck(frame, "自动选技能", function() return BDPickerDB.autoSpell end,
+		function(v) BDPickerDB.autoSpell = v end, 18)
+	chk1:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 4, AUTO_Y)
+
+	local chk2 = MakeCheck(frame, "自动选装备", function() return BDPickerDB.autoItem end,
+		function(v) BDPickerDB.autoItem = v end, 18)
+	chk2:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 150, AUTO_Y)
+
+	local chkR = MakeCheck(frame, "自动刷新", function() return BDPickerDB.autoReroll end,
+		function(v) BDPickerDB.autoReroll = v end, 18)
+	chkR:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 296, AUTO_Y)
+
+	local chkS = MakeCheck(frame, "自动跳过", function() return BDPickerDB.autoSkip end,
+		function(v) BDPickerDB.autoSkip = v end, 18)
+	chkS:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 442, AUTO_Y)
+
+	local chkBanish = MakeCheck(frame, "自动放逐", function() return BDPickerDB.autoBanish end,
+		function(v) BDPickerDB.autoBanish = v end, 18)
+	chkBanish:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 520, AUTO_Y)
+	chkBanish:SetScript("OnEnter", function(self)
+		P.TipShow(self, {
+			{ "自动放逐", 1, 1, 1 },
+			{ "只对「在目标上限面板里勾了放逐」的技能/装备生效：达到目标、又没有更优选择时，自动放逐这张卡。", 0.8, 0.8, 0.8 },
+		})
+	end)
+	chkBanish:SetScript("OnLeave", function() P.TipHide() end)
+
+	local chkRG = MakeCheck(frame, "刷新用金币", function() return BDPickerDB.rerollUseGold end,
+		function(v) BDPickerDB.rerollUseGold = v end, 18)
+	chkRG:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 4, AUTO2_Y)
+
+	local chkSG = MakeCheck(frame, "跳过用金币", function() return BDPickerDB.skipUseGold end,
+		function(v) BDPickerDB.skipUseGold = v end, 18)
+	chkSG:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 150, AUTO2_Y)
+
+	local chkChat = MakeCheck(frame, "输出到聊天框", function() return BDPickerDB.chatOut ~= false end,
+		function(v) BDPickerDB.chatOut = v end, 18)
+	chkChat:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 600, AUTO_Y)
+	chkChat:SetScript("OnEnter", function(self)
+		P.TipShow(self, {
+			{ "输出到聊天框", 1, 1, 1 },
+			{ "开：插件每做一件事都往游戏默认聊天框写一行绿字（自动选卡 / 刷新 / 跳过…）。", 0.8, 0.8, 0.8 },
+			{ "关：不再往聊天框写，但主窗「等待卡片」时照样显示这几行。", 0.8, 0.8, 0.8 },
+		})
+	end)
+	chkChat:SetScript("OnLeave", function() P.TipHide() end)
+
+	local chkArrow = MakeCheck(frame, "优先技能箭头指示", function() return BDPickerDB.showArrow ~= false end,
+		function(v) BDPickerDB.showArrow = v end, 18)
+	chkArrow:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 4, COLOR_Y)
+	S.arrowSw = MakeColorPicker(frame, chkArrow, COLOR_Y, "arrowColor")
+
+	local chkBorder = MakeCheck(frame, "技能选择框体", function() return BDPickerDB.showCardBorder ~= false end,
+		function(v) BDPickerDB.showCardBorder = v end, 18)
+	chkBorder:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 300, COLOR_Y)
+	S.borderSw = MakeColorPicker(frame, chkBorder, COLOR_Y, "borderColor")
+
+	S.syncColors = function()
+		for _, sw in ipairs({ S.arrowSw or {}, S.borderSw or {} }) do
+			for _, b in ipairs(sw) do
+				local on = b._key == (BDPickerDB[b._field] or "red")
+				b.t:SetAlpha(on and 1 or 0.45)
+				b:SetWidth(on and 16 or 14)
+				b:SetHeight(on and 16 or 14)
+			end
+		end
+	end
+	S.syncColors()
+
+	local maxLabel = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(maxLabel, 10)
+	maxLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 296, AUTO2_Y - 4)
+	maxLabel:SetText("|cffcccccc每手最多刷新|r")
+	local minusBtn = MakeButton(frame, 18, 18, "-", function()
+		BDPickerDB.rerollMax = math.max(0, (tonumber(BDPickerDB.rerollMax) or 2) - 1)
+		S.Refresh()
+	end)
+	minusBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 396, AUTO2_Y)
+	local maxVal = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(maxVal, 11, "OUTLINE")
+	maxVal:SetPoint("LEFT", minusBtn, "RIGHT", 8, 0)
+	maxVal:SetWidth(16)
+	maxVal:SetJustifyH("CENTER")
+	local plusBtn = MakeButton(frame, 18, 18, "+", function()
+		BDPickerDB.rerollMax = math.min(9, (tonumber(BDPickerDB.rerollMax) or 2) + 1)
+		S.Refresh()
+	end)
+	plusBtn:SetPoint("LEFT", minusBtn, "RIGHT", 34, 0)
+	S.syncMax = function() maxVal:SetText(tostring(tonumber(BDPickerDB.rerollMax) or 2)) end
+	S.syncMax()
+
+	local fontLabel = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(fontLabel, 10)
+	fontLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 500, AUTO2_Y - 4)
+	fontLabel:SetText("|cffcccccc主窗字号|r")
+	local fontMinus = MakeButton(frame, 18, 18, "-", function()
+		BDPickerDB.panelFont = math.max(8, (tonumber(BDPickerDB.panelFont) or 11) - 1)
+		if P.RefreshPanel then P.RefreshPanel() end
+		S.Refresh()
+	end)
+	fontMinus:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 600, AUTO2_Y)
+	fontMinus:SetScript("OnEnter", function(self)
+		P.TipShow(self, { { "主窗字号", 1, 1, 1 }, { "主窗里文字的字号（8–16）。行高跟着字号走：字号越大，一行越高、同样高度能显示的组越少。", 0.8, 0.8, 0.8 } })
+	end)
+	fontMinus:SetScript("OnLeave", function() P.TipHide() end)
+	local fontVal = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(fontVal, 11, "OUTLINE")
+	fontVal:SetPoint("LEFT", fontMinus, "RIGHT", 8, 0)
+	fontVal:SetWidth(16)
+	fontVal:SetJustifyH("CENTER")
+	local fontPlus = MakeButton(frame, 18, 18, "+", function()
+		BDPickerDB.panelFont = math.min(16, (tonumber(BDPickerDB.panelFont) or 11) + 1)
+		if P.RefreshPanel then P.RefreshPanel() end
+		S.Refresh()
+	end)
+	fontPlus:SetPoint("LEFT", fontMinus, "RIGHT", 34, 0)
+	fontPlus:SetScript("OnEnter", function(self)
+		P.TipShow(self, { { "主窗字号", 1, 1, 1 }, { "主窗里文字的字号（8–16）。窗口高度够、字号又小时，能显示更多「两行一组」的内容。", 0.8, 0.8, 0.8 } })
+	end)
+	fontPlus:SetScript("OnLeave", function() P.TipHide() end)
+	S.syncFont = function() fontVal:SetText(tostring(tonumber(BDPickerDB.panelFont) or 11)) end
+	S.syncFont()
+
+	local gapLabel = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(gapLabel, 10)
+	gapLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 720, AUTO2_Y - 4)
+	gapLabel:SetText("|cffcccccc自动间隔(秒)|r")
+	local gapBox = CreateFrame("EditBox", nil, frame)
+	gapBox:SetWidth(40)
+	gapBox:SetHeight(18)
+	gapBox:SetAutoFocus(false)
+	pcall(function() gapBox:SetNumeric(true) end)
+	P.ApplyFont(gapBox, 10)
+	gapBox:SetTextInsets(4, 4, 0, 0)
+	Skin(gapBox)
+	gapBox:SetBackdropColor(0, 0, 0, 0.6)
+	gapBox:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 806, AUTO2_Y)
+	gapBox:SetScript("OnEnterPressed", function(self)
+		local n = P.SetStepGap(self:GetText())
+		self:SetText(tostring(n))
+		self:ClearFocus()
+	end)
+	gapBox:SetScript("OnEscapePressed", function(self)
+		self:SetText(tostring(tonumber(BDPickerDB.stepGap) or 1))
+		self:ClearFocus()
+	end)
+	gapBox:SetScript("OnEnter", function(self)
+		P.TipShow(self, {
+			{ "自动操作间隔（秒）", 1, 1, 1 },
+			{ "每一步自动操作（选卡 / 刷新 / 跳过 / 放逐）都等这么久再执行，最小 1 秒、最大 60 秒。", 0.8, 0.8, 0.8 },
+			{ "回车确认；想让它更快就把数改小，但不会低于 1 秒。", 0.75, 0.75, 0.75 },
+		})
+	end)
+	gapBox:SetScript("OnLeave", function() P.TipHide() end)
+	gapBox:SetText(tostring(tonumber(BDPickerDB.stepGap) or 1))
+	S.syncGap = function() if gapBox then gapBox:SetText(tostring(tonumber(BDPickerDB.stepGap) or 1)) end end
+
+	local hint2 = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(hint2, 10)
+	hint2:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, HINT1_Y)
+	hint2:SetWidth(FRAME_W - 60)
+	hint2:SetJustifyH("LEFT")
+	hint2:SetText("|cff888888这手牌没有任何“优先项”（或唯一命中的技能已封顶）时：先自动刷新，刷新用不了"
+		.. "（次数/金币不够）再自动跳过；两个都不开就是等你自己点。|r")
+
+	local hint3 = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(hint3, 10)
+	hint3:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, HINT2_Y)
+	hint3:SetWidth(FRAME_W - 60)
+	hint3:SetJustifyH("LEFT")
+	hint3:SetText("|cff888888词条勾选只决定「词条下拉里能选到什么」，不影响自动选卡本身；"
+		.. "稀有度/词条组合越具体，优先级越精准。|r")
+
+	local resetBtn = MakeButton(frame, 88, 20, "清空当前方案", function()
+		BDPickerDB.rules = {}
+
+		local b = P.CurrentBuild()
+		if b then b.rules = BDPickerDB.rules end
+		if type(BDPickerDB.focus) == "table" then
+			for cat, _ in pairs(BDPickerDB.focus) do BDPickerDB.focus[cat] = {} end
+		end
+		P.OnDBChanged()
+	end)
+	resetBtn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", RIGHT_X, 14)
+
+	local forgetBtn = MakeButton(frame, 110, 20, "清空词条学习", function()
+		BDPickerDB.pools = {}
+		BDPickerDB.poolCount = {}
+		P.OnDBChanged()
+		P.Print("词条学习记录已清空")
+	end)
+	forgetBtn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", RIGHT_X + 96, 14)
+
+	local doneBtn = MakeButton(frame, 88, 20, "关闭", function() ClosePopup(); frame:Hide() end)
+	doneBtn:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -26, 16)
+
+	local grip = CreateFrame("Button", nil, frame)
+	grip._noSync = true
+	grip:SetWidth(20)
+	grip:SetHeight(20)
+	grip:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -3, 3)
+	grip:SetFrameLevel(((frame:GetFrameLevel()) or 600) + 30)
+	grip:EnableMouse(true)
+	for i = 1, 3 do
+		local line = grip:CreateTexture(nil, "ARTWORK")
+		line:SetWidth(2 + (i - 1) * 3)
+		line:SetHeight(1)
+		line:SetTexture(0.75, 0.7, 0.35, 1)
+		line:SetPoint("BOTTOMRIGHT", grip, "BOTTOMRIGHT", -1 - (3 - i) * 4, 1 + (3 - i) * 4)
+	end
+
+	grip:SetScript("OnMouseDown", function()
+		local ok, cx, cy = pcall(GetCursorPosition)
+		if not ok then cx, cy = 0, 0 end
+		S._drag = { scale = frame:GetScale(), x = cx, y = cy, moved = false }
+	end)
+	grip:SetScript("OnMouseUp", function()
+		local d = S._drag
+		S._drag = nil
+		if d and not d.moved then
+			local cur = frame:GetScale() or 1
+			local preset = { 0.75, 0.9, 1.0, 1.15 }
+			local nextS = preset[1]
+			for _, v in ipairs(preset) do
+				if v > cur + 0.01 then nextS = v; break end
+			end
+			BDPickerDB.uiScale = nextS
+			S.ApplyScale()
+			P.Print("设置窗口缩放 " .. nextS)
+		end
+	end)
+	grip:SetScript("OnUpdate", function()
+		local d = S._drag
+		if not d then return end
+		local ok, cx, cy = pcall(GetCursorPosition)
+		if not ok then return end
+		local eff = (UIParent:GetEffectiveScale() or 1)
+		if eff <= 0 then eff = 1 end
+		local dx = ((cx - d.x) + (d.y - cy)) / eff
+		if math.abs(dx) > 3 then d.moved = true end
+
+		local s = d.scale + dx / (FRAME_W * 0.9)
+		if s < 0.55 then s = 0.55 elseif s > 1.6 then s = 1.6 end
+		BDPickerDB.uiScale = s
+		S.ApplyScale()
+	end)
+
+	SyncLevels(frame)
+	S.buildOnly = { bdHead, bdList.scroll, newBtn, copyBtn, delBtn, buildHeader, buildList.scroll,
+		searchBox, classLabel, catalogList.scroll, rhead, rhint, bdInfo, resetBtn,
+		S.selAddBtn }
+	for _, b in ipairs(tabCats or {}) do table.insert(S.buildOnly, b) end
+	S.affixOnly = { chk1, chk2, chkR, chkS, chkRG, chkSG, maxLabel, minusBtn, maxVal, plusBtn,
+		hint2, hint3, forgetBtn, chkArrow, chkBorder, secHead }
+	for _, b in ipairs(S.arrowSw or {}) do table.insert(S.affixOnly, b) end
+	for _, b in ipairs(S.borderSw or {}) do table.insert(S.affixOnly, b) end
+	S.bdList, S.runList, S.catalogList, S.ruleList = bdList, buildList, catalogList, ruleList
+	S.tabBuild, S.tabAffix = tabBuild, tabAffix
+	S.capsSlots, S.customBox = capsSlots, customBox
+	S.buildList, S.tabCats = buildList, tabCats
+	S.buildHeader, S.classLabel = buildHeader, classLabel
+	frame:SetScript("OnShow", function(self)
+		if AZS_SetOnTopOfScreens then AZS_SetOnTopOfScreens("BDPickerSettings", true) end
+		self:Raise()
+		SyncLevels(self)
+	end)
+	frame:SetScript("OnHide", function()
+		ClosePopup()
+		S._drag = nil
+	end)
+end
+
+function S.RefreshRules()
+	if not ruleList then return end
+	ruleList.SetItems(P.RuleView(P.RuleKind(category)))
+end
+
+function S.RefreshCatalog(filter)
+	if not catalogList then return end
+	local items = P.CatalogCat(category)
+
+	local all = { { kind = P.RuleKind(category), name = P.WILD, icon = "", hex = "ffcc00", wild = true } }
+	for _, it in ipairs(items) do all[#all + 1] = it end
+	items = all
+	if filter and filter ~= "" then
+		local out = {}
+		for _, it in ipairs(items) do
+			if string.find(tostring(it.name), filter, 1, true) then table.insert(out, it) end
+		end
+		items = out
+	end
+	catalogList.SetItems(items)
+
+	for i, b in ipairs(tabCats or {}) do
+		local c = P.CATS[i]
+		local on = c and c.key == category
+		b:SetBackdropBorderColor(on and 0.9 or 0.32, on and 0.8 or 0.32, on and 0.3 or 0.32, 1)
+		if b.text then
+			if on then
+				b.text:SetText("|cffffffff" .. c.label .. "|r")
+			else
+				b.text:SetText("|cffaaaaaa" .. c.label .. "|r")
+			end
+		end
+	end
+	if classLabel then
+		if category == "spell" then
+			local name = P.CurrentClassName()
+			classLabel:SetText(name and ("|cff888888" .. name .. "（" .. (#items - 1) .. "）|r")
+				or "|cff888888未取到职业|r")
+		else
+			classLabel:SetText(string.format("|cff888888%s %d 件|r", P.CatLabel(category), #items - 1))
+		end
+	end
+end
+
+function S.RefreshBuilds()
+	if not bdList then return end
+	local builds = P.Builds()
+	local token = P.CurrentClassToken()
+	bdItems, bdMap = {}, {}
+	local curIdx = BDPickerDB.buildIdx or 1
+	local hasCur = false
+	for i, b in ipairs(builds) do
+		if (not token) or (not b.cls) or (b.cls == token) then
+			bdItems[#bdItems + 1] = b
+			bdMap[#bdMap + 1] = i
+			if i == curIdx then hasCur = true end
+		end
+	end
+	if token and #bdMap > 0 and not hasCur then
+		P.SwitchBuild(bdMap[1])
+	end
+	bdList.SetItems(bdItems)
+	local cur = P.CurrentBuild()
+if S.ruleHead then
+
+	local lbl = (category == "spell") and "技能" or "物品"
+	S.ruleHead:SetText("优先级规则 · " .. lbl ..
+		" |cff888888· |r|cffffe0a0" .. tostring(cur and cur.name or "?") .. "|r")
+end
+if bdInfo then
+	bdInfo:SetText(string.format("|cff888888当前方案：%s · 技能规则 %d 条 / 物品规则 %d 条%s|r",
+		tostring(cur and cur.name or "?"), P.RuleCount("spell"), P.RuleCount("item"),
+		(P.CurrentClassName() and (" · 只看 " .. P.CurrentClassName() .. " 的方案")) or ""))
+end
+end
+
+function S.StartBuildRename(row, real)
+	if not row or not real then return end
+	local builds = P.Builds()
+	local b = builds[real]
+	if not b then return end
+	if not row.nameBox then
+		local eb = CreateFrame("EditBox", nil, row)
+		eb:SetFrameLevel((row:GetFrameLevel() or 0) + 6)
+		eb:SetHeight(18)
+		eb:SetPoint("LEFT", row, "LEFT", 6, 0)
+		eb:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+		P.ApplyFont(eb, 11)
+		eb:SetAutoFocus(false)
+		eb:SetMaxLetters(40)
+		Skin(eb)
+		eb:SetBackdropColor(0, 0, 0, 0.65)
+		eb:SetTextInsets(4, 4, 0, 0)
+		row.nameBox = eb
+	end
+	local eb = row.nameBox
+	eb._real = real
+	eb:SetText(tostring(b.name))
+	row.text:Hide()
+	eb:Show()
+	eb:SetFocus()
+	if eb.HighlightText then pcall(function() eb:HighlightText() end) end
+	eb:SetScript("OnEnterPressed", function(self)
+		local txt = self:GetText() or ""
+		txt = string.gsub(txt, "^%s+", "")
+		txt = string.gsub(txt, "%s+$", "")
+		if txt ~= "" then P.RenameBuild(self._real, txt) end
+		self:ClearFocus()
+		self:Hide()
+		row.text:Show()
+		S.Refresh()
+	end)
+	eb:SetScript("OnEscapePressed", function(self)
+		self:ClearFocus()
+		self:Hide()
+		row.text:Show()
+	end)
+	eb:SetScript("OnEditFocusLost", function(self)
+		self:Hide()
+		row.text:Show()
+	end)
+end
+
+function S.RefreshRun()
+	if not buildList then return end
+	local rows = P.BuildList(category)
+	buildList.SetItems(rows)
+	if buildHeader then
+
+		buildHeader:SetText("构筑 · " .. P.CatLabel(category))
+	end
+end
+
+function S.CapsName()
+	return capsName
+end
+
+function S.SetTab(name)
+	tab = (name == "affix") and "affix" or "build"
+	if tab == "affix" then S.CloseCaps() end
+	S.Refresh()
+end
+
+function S.Refresh()
+	if not frame then return end
+	ClosePopup()
+	local isBuild = (tab == "build")
+
+	if tabBuild and tabAffix then
+		for i, b in ipairs({ tabBuild, tabAffix }) do
+			local on = (i == 1) and isBuild or (i == 2) and (not isBuild)
+			b:SetBackdropColor(on and 0.22 or 0.05, on and 0.19 or 0.05, on and 0.08 or 0.06, on and 0.98 or 0.85)
+			b:SetBackdropBorderColor(on and 0.9 or 0.24, on and 0.8 or 0.24, on and 0.3 or 0.24, 1)
+			if b.text then
+				b.text:SetText((on and "|cffffffff" or "|cff8c8c8c") .. (i == 1 and "构筑方案" or "功能开关") .. "|r")
+			end
+			if S.tabUnder and S.tabUnder[i] then
+				if on then S.tabUnder[i]:Show() else S.tabUnder[i]:Hide() end
+			end
+		end
+	end
+
+	local showBuild = isBuild
+	for _, w in ipairs(S.buildOnly or {}) do
+		if w then if showBuild then w:Show() else w:Hide() end end
+	end
+	for _, w in ipairs(S.affixOnly or {}) do
+		if w then if showBuild then w:Hide() else w:Show() end end
+	end
+	if not isBuild and S.syncColors then S.syncColors() end
+	if isBuild then
+		S.RefreshCatalog(searchBox and searchBox:GetText() or "")
+		S.RefreshBuilds()
+		S.RefreshRun()
+		if ruleList then
+ruleList.SetItems(P.RuleView(P.RuleKind(category)))
+			ruleList.scroll:Show()
+		end
+		if capsFrame then
+			capsFrame:Show()
+if not capsName and capsTitle then
+		capsTitle:SetText("目标上限 |cff888888（先在左下的目录/构筑里点一个技能或物品）|r")
+	end
+			S.RefreshCapsState()
+		end
+		if S.selAddBtn then
+			if S.selected and S.selected.name then
+				S.selAddBtn.text:SetText("加入优先级 · " .. tostring(S.selected.name))
+				S.selAddBtn._kind, S.selAddBtn._name = P.RuleKind(S.selected.cat), S.selected.name
+				S.selAddBtn:Show()
+			else
+				S.selAddBtn:Hide()
+			end
+		end
+	else
+		if capsFrame then capsFrame:Hide() end
+		if ruleList then ruleList.scroll:Hide() end
+	end
+
+	local showAffix = not isBuild
+	local function toggleGrid(g, show)
+		if not g then return end
+		if g.header then if show then g.header:Show() else g.header:Hide() end end
+		for _, cb in ipairs(g.boxes) do
+			if show then cb:Show() else cb:Hide() end
+			if cb.label then if show then cb.label:Show() else cb.label:Hide() end end
+		end
+		if g.all then if show then g.all:Show() else g.all:Hide() end end
+		if g.none then if show then g.none:Show() else g.none:Hide() end end
+	end
+	toggleGrid(S.skillGrid, showAffix)
+	toggleGrid(S.itemGrid, showAffix)
+
+	for _, c in ipairs(checks) do
+		local vis = c.getter and showAffix
+		if c.mark then
+			if c.getter and c.getter() then c.mark:Show() else c.mark:Hide() end
+		end
+		if c.label then if vis then c.label:Show() else c.label:Hide() end end
+		if c.bg then if vis then c:Show() else c:Hide() end end
+	end
+
+	if S.syncMax then S.syncMax() end
+	if S.syncFont then S.syncFont() end
+	if S.syncGap then S.syncGap() end
+end
+
+function P.BuildSettings()
+	S.Build()
+	P.RegisterRefresh(S.Refresh)
+end
+
+function P.OpenSettings()
+	if not frame then S.Build() end
+	P.RegisterRefresh(S.Refresh)
+	S.ApplyScale()
+	S.Refresh()
+	frame:Show()
+	frame:Raise()
+	SyncLevels(frame)
+end
+
+function P.CloseSettings()
+	if frame then frame:Hide() end
+end
+

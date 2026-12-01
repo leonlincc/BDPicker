@@ -1,0 +1,12 @@
+## Interface: 30300
+## Title: |cff00ff88BDPicker|r
+## Notes: BDPicker - card advisor and auto picker for Azeroth Survivors. Type /bdp for help.
+## Author: LeonLin
+## Version: 2.16.9
+## Dependencies: AzerothSurvivors
+## SavedVariables: BDPickerDB
+
+Core.lua
+Locale.lua
+Overlay.lua
+Settings.lua

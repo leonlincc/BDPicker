@@ -1,6 +1,6 @@
 # BDPicker
 
-《艾泽拉斯幸存者》（Azeroth Survivors）的卡牌顾问与自动选择插件。
+《艾泽拉斯幸存者·重生》（Azeroth Survivors Reborn）的卡牌顾问与自动选择插件。
 
 BDPicker 读取游戏自己下发的 `AZSCARDS` 报文，按你自己设的优先级规则给屏上的 3–4 张卡打分，
 在建议选的那张上画红框和箭头，并且可以代你自动选卡、自动刷新、自动跳过、自动放逐。
@@ -69,9 +69,9 @@ MIT，见 [LICENSE](LICENSE)。
 
 ---
 
-# BDPicker (English)
+# BDPicker
 
-An in-game card advisor and auto-picker for **Azeroth Survivors**.
+An in-game card advisor and auto-picker for **Azeroth Survivors Reborn**.
 
 BDPicker reads the game's own `AZSCARDS` payload (no OCR, no screen reading), scores the 3–4 cards on
 screen against your own priority rules, draws a red border / arrow on the recommended card, and can

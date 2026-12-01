@@ -2,7 +2,7 @@
 
 《艾泽拉斯幸存者》（Azeroth Survivors）的卡牌顾问与自动选择插件。
 
-BDPicker 读取游戏自己下发的 `AZSCARDS` 报文（不做 OCR、不截屏识字），按你自己设的优先级规则给屏上的 3–4 张卡打分，
+BDPicker 读取游戏自己下发的 `AZSCARDS` 报文，按你自己设的优先级规则给屏上的 3–4 张卡打分，
 在建议选的那张上画红框和箭头，并且可以代你自动选卡、自动刷新、自动跳过、自动放逐。
 
 > 非官方插件，与游戏开发方无关。使用风险自负。
@@ -19,6 +19,10 @@ BDPicker 读取游戏自己下发的 `AZSCARDS` 报文（不做 OCR、不截屏�
   属性只统计**当前这一局**，新局自动清零。
 - **长按拖动排序** —— 规则行按住 0.3 秒即可拖动改优先级，也能用 ↑↓。
 - **主界面** —— 可拖动、可缩放的悬浮面板，带 `Min` / `Close` 按钮，`/bdp show` 可重新打开。
+
+<img width="1977" height="1440" alt="image" src="https://github.com/user-attachments/assets/cf5b4638-aacc-4c68-9ff3-0ad2e54a47d7" />
+<img width="969" height="330" alt="image" src="https://github.com/user-attachments/assets/00352b0f-92a9-4b91-83ff-8771758c56f8" />
+<img width="975" height="330" alt="image" src="https://github.com/user-attachments/assets/faed570b-4591-4b9f-869c-093ef12948ca" />
 
 ## 安装
 

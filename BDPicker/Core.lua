@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.45"
+P.VERSION = "2.16.46"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -728,6 +728,11 @@ function P.SanitizeBD()
 		P.OnDBChanged()
 		pcall(Print, string.format("存档纠错：移除 %d 个不属于本职业的技能/规则、%d 个无效物品", rS, rI))
 	end
+	if type(db.itemNames) == "table" then
+		for en, zh in pairs(db.itemNames) do
+			if zh == en then db.itemNames[en] = nil end
+		end
+	end
 	local merged = P.MergeDuplicateRules and (P.MergeDuplicateRules() or 0) or 0
 	if merged > 0 then
 		pcall(Print, string.format("存档纠错：合并 %d 条重复的同一件装备规则", merged))
@@ -1129,6 +1134,28 @@ function P.SpellZhName(spellKey)
 	return spellKey
 end
 
+P.LEGEND_SEPS = { ":", "：", "·", "・" }
+
+function P.SplitLegend(name)
+	local nm = tostring(name or "")
+	nm = string.gsub(nm, "^%s+", "")
+	nm = string.gsub(nm, "%s+$", "")
+	if nm == "" then return nil end
+	local at, len
+	for _, sep in ipairs(P.LEGEND_SEPS) do
+		local i = string.find(nm, sep, 1, true)
+		if i and (not at or i < at) then at, len = i, #sep end
+	end
+	if not at then return nil end
+	local base = string.sub(nm, 1, at - 1)
+	local suffix = string.sub(nm, at + len)
+	base = string.gsub(base, "%s+$", "")
+	suffix = string.gsub(suffix, "^%s+", "")
+	suffix = string.gsub(suffix, "%s+$", "")
+	if base == "" or suffix == "" then return nil end
+	return base, suffix
+end
+
 function P.LegendName(entry)
 	local db = BDPickerDB
 	local base = db and db.legendBase and entry.spell and db.legendBase[entry.spell]
@@ -1197,9 +1224,11 @@ function P.BuildItemIndex(token)
 			return
 		end
 		built[id] = e
-		local zh = e.zh or ((P.LStr and P.LStr(en)) or en)
+		local mapped = BDPickerDB and BDPickerDB.itemNames and BDPickerDB.itemNames[tostring(en)]
+		if mapped == en then mapped = nil end
+		local zh = e.zh or mapped or ((P.LStr and P.LStr(en)) or en)
 		e.zh = zh
-		if BDPickerDB then
+		if BDPickerDB and zh ~= en then
 			BDPickerDB.itemNames = BDPickerDB.itemNames or {}
 			BDPickerDB.itemNames[tostring(en)] = zh
 		end
@@ -1217,11 +1246,11 @@ function P.BuildItemIndex(token)
 		for _, it in ipairs(gen.amulets or {}) do
 			local nm = tostring(it.name or "")
 			if nm ~= "" then
-				local _, suffix = string.match(nm, "^(.+)[:：](.+)$")
+				local base, suffix = P.SplitLegend(nm)
 				local sk = suffix and P.SpellKeyByName and P.SpellKeyByName(suffix) or nil
 				if sk then
 					if P.ClassHasSpell(sk, token) then
-						local base = string.match(nm, "^(.+)[:：].+$") or nm
+						base = base or nm
 						put({ slot = "amulet", en = base, icon = it.icon, key = it.key, spell = sk })
 					end
 				elseif allow(it.key) then
@@ -1263,7 +1292,7 @@ function P.ItemEntry(name)
 	P.BuildItemIndex()
 	local e = itemIndex[name]
 	if e then return e end
-	local _, suffix = string.match(name, "^(.+)[:：](.+)$")
+	local _, suffix = P.SplitLegend(name)
 	if suffix then
 		local le = legendByZh[suffix]
 		if le then return le end
@@ -1287,6 +1316,7 @@ function P.ItemMeta(name, lspell)
 	local function relMap(en, zh)
 		if type(en) ~= "string" or en == "" then return end
 		if type(zh) ~= "string" or zh == "" then return end
+		if en == zh then return end
 		if not BDPickerDB then return end
 		BDPickerDB.itemNames = BDPickerDB.itemNames or {}
 		BDPickerDB.itemNames[en] = zh
@@ -1296,7 +1326,9 @@ function P.ItemMeta(name, lspell)
 		for _, row in ipairs(P.LEGEND_AMULETS or {}) do
 			if row.spell == lspell then en = row.en; break end
 		end
-		local zh = (db and db.legendBase and db.legendBase[lspell])
+		local mapped = db and db.itemNames and en and db.itemNames[tostring(en)]
+		if mapped == en then mapped = nil end
+		local zh = mapped or (db and db.legendBase and db.legendBase[lspell])
 			or (en and ((P.LStr and P.LStr(en)) or en)) or nil
 		relMap(en, zh)
 		return { id = "L:" .. tostring(lspell), spell = lspell, en = en, zh = zh }
@@ -1313,7 +1345,7 @@ function P.ItemMeta(name, lspell)
 		relMap(en, zh)
 		return { id = "I:" .. tostring(en), en = en, zh = zh, slot = e.slot }
 	end
-	local base, suffix = string.match(name, "^(.+)[:：](.+)$")
+	local base, suffix = P.SplitLegend(name)
 	if base then
 		local key = P.SpellKeyByName and P.SpellKeyByName(suffix)
 		if key then return P.ItemMeta(nil, key) end
@@ -1349,7 +1381,7 @@ function P.ItemKnown(name, token)
 	token = token or P.BDClassToken()
 	local ok, e = pcall(P.ItemEntry, name)
 	if ok and e then return true end
-	local _, suffix = string.match(name, "^(.+)[:：](.+)$")
+	local _, suffix = P.SplitLegend(name)
 	if suffix then
 		local key = P.SpellKeyByName and P.SpellKeyByName(suffix)
 		if key and P.ClassHasSpell(key, token) then return true end
@@ -1373,7 +1405,7 @@ function P.ItemVisibleFor(name, token)
 	if ok and e and e.spell then
 		sk = e.spell
 	else
-		local _, suffix = string.match(tostring(name), "^(.+)[:：](.+)$")
+		local _, suffix = P.SplitLegend(name)
 		if suffix and P.SpellKeyByName then sk = P.SpellKeyByName(suffix) end
 	end
 	if not sk then return true end
@@ -1388,11 +1420,18 @@ end
 
 function P.LearnLegendBase(spellKey, realName)
 	if not spellKey or not realName then return end
-	local base = string.match(realName, "^(.+)[:：].+$")
+	local base = P.SplitLegend(realName)
 	if not base or base == "" then return end
 	local db = BDPickerDB
 	if not db then return end
 	if type(db.legendBase) ~= "table" then db.legendBase = {} end
+	if type(db.itemNames) ~= "table" then db.itemNames = {} end
+	for _, row in ipairs(P.LEGEND_AMULETS or {}) do
+		if row.spell == spellKey and row.en and row.en ~= "" and row.en ~= base then
+			db.itemNames[row.en] = base
+			break
+		end
+	end
 	if db.legendBase[spellKey] == base then return end
 	db.legendBase[spellKey] = base
 	P.ResetCatalog()
@@ -1491,8 +1530,11 @@ function P.BuildList(cat)
 	local db = BDPickerDB
 	local out, seen = {}, {}
 	local function add(name, manual)
-		if not name or name == "" or seen[name] then return end
-		seen[name] = true
+		if not name or name == "" then return end
+		local cid = (cat == "spell") and ("S:" .. tostring(name)) or P.CanonId(name)
+		if seen[cid] then return end
+		if cat ~= "spell" and not P.ItemVisibleFor(name, P.BDClassToken()) then return end
+		seen[cid] = true
 		table.insert(out, {
 			name = name, rank = P.RunRank(name, cat),
 			icon = P.IconFor(cat == "spell" and "spell" or "item", name),
@@ -4354,6 +4396,16 @@ local function BuildUI()
 	end
 
 	panel._gear, panel._grip = gear, grip
+
+	local stats = panel:CreateFontString(nil, "OVERLAY")
+	ApplyFont(stats, 9, "OUTLINE")
+	stats:SetPoint("RIGHT", gear, "LEFT", -8, 0)
+	stats:SetJustifyH("RIGHT")
+	stats:SetText("")
+	panel._stats = stats
+	footer:ClearAllPoints()
+	footer:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 10, 5)
+	footer:SetPoint("RIGHT", stats, "LEFT", -6, 0)
 	grip:SetScript("OnMouseDown", function(_, button)
 		if button and button ~= "LeftButton" then return end
 		panel._sizing = true
@@ -4479,6 +4531,17 @@ function P.ToggleCollapse()
 	end
 end
 
+function P.UpdateStats()
+	if not panel or not panel._stats then return end
+	local usedR = tonumber(state.rerollChain) or 0
+	local leftR = tonumber(state.rr) or 0
+	local usedB = tonumber(state.banishUsed) or 0
+	local leftB = tonumber(state.bn) or 0
+	local gold = tonumber(state.skipGold) or 0
+	panel._stats:SetText(string.format("|cff8d8878刷新(%d/%d) 放逐(%d/%d) 跳过(%d)|r",
+		usedR, usedR + leftR, usedB, usedB + leftB, gold))
+end
+
 function P.RefreshPanel()
 	if not panel then return end
 	P.lastHand, P.lastKind = state.cards, state.kind
@@ -4512,6 +4575,7 @@ function P.RefreshPanel()
 		if panel._gear then panel._gear:Hide() end
 		if panel._strip then panel._strip:Hide() end
 		if panel._grip then panel._grip:Hide() end
+		if panel._stats then panel._stats:Hide() end
 		return
 	end
 	if uiMode == "mini" then
@@ -4520,11 +4584,14 @@ function P.RefreshPanel()
 		for i = 1, #rows do rows[i]:Hide() end
 		if panel._gear then panel._gear:Hide() end
 		if panel._grip then panel._grip:Hide() end
+		if panel._stats then panel._stats:Hide() end
 		if panel._strip then panel._strip:Show() end
 		return
 	end
 	if panel._gear then panel._gear:Show() end
 	if panel._grip then panel._grip:Show() end
+	if panel._stats then panel._stats:Show() end
+	P.UpdateStats()
 
 	local needH = -CardYTop() + 4 * ROW_H + BAR_H
 	local keep = tonumber(BDPickerDB.panelH)
@@ -4699,6 +4766,8 @@ local function OnCards(msg)
 	state.kindRaw = f.kind
 
 	state.bn = tonumber(f.bn) or 0
+	state.rr = tonumber(f.rr) or 0
+	state.skipReward = tonumber(f.sk) or 0
 	state.gold = tonumber(f.gold)
 	if state.lastAction ~= "reroll" then state.rerollChain = 0 end
 	state.cards = {}
@@ -4847,7 +4916,7 @@ function P.CanSkip()
 	if Busy and Busy() then return false, "游戏正在处理上一手牌" end
 	local sk = tonumber(f.sk) or 0
 	if sk > 0 and not BDPickerDB.skipUseGold then
-		return false, "跳过要花金币，但“跳过用金币”是关的"
+		return false, "跳过要给金币，但“跳过用金币”是关的"
 	end
 	return true, sk > 0 and string.format("跳过会花 %d 金币", sk) or "跳过不花金币"
 end
@@ -4922,6 +4991,8 @@ function P.NoteRunTick()
 		BDPickerDB.bdWarnedItem = nil
 		state.banished = {}
 		state.lastRuleMarks = {}
+		state.skipGold = 0
+		state.banishUsed = 0
 		state.learned = {}
 		state.knownRank = {}
 		state.itemPicks = {}
@@ -5337,6 +5408,7 @@ function P.TryAutoPick(driver)
 		if not ok then ok = SendCmd("reroll") end
 		if not ok then ok = P.ClickButton("AZSCardsReroll") end
 		P.Log("自动刷新（第 %d 次，%s）", state.rerollChain, ok and "已发出" or "失败")
+		if P.UpdateStats then pcall(P.UpdateStats) end
 		local hand = P.HandNamesColored()
 		P.Print(string.format("|cffffcc00自动刷新|r 第 %d 次（%s）", state.rerollChain,
 			hand or "这手牌没有优先项"))
@@ -5347,11 +5419,14 @@ function P.TryAutoPick(driver)
 	if w.action == "skip" then
 		state.waiting = nil
 		state.rerollChain = 0
+		local rew = tonumber((AZS_CARDS or {}).sk) or tonumber(state.skipReward) or 0
+		if rew > 0 then state.skipGold = (tonumber(state.skipGold) or 0) + rew end
 		local ok = false
 		if type(_G.Skip) == "function" then ok = pcall(_G.Skip) end
 		if not ok then ok = SendCmd("skip") end
 		if not ok then ok = P.ClickButton("AZSCardsSkip") end
 		P.Recent(string.format("自动跳过%s", ok and "" or "（没能点动按钮）"))
+		if P.UpdateStats then pcall(P.UpdateStats) end
 		P.Log("自动跳过（%s）", ok and "已发出" or "失败")
 		local hand = P.HandNamesColored()
 		P.Print(string.format("|cffff5555自动跳过|r（%s）", hand or "这手牌没有优先项"))
@@ -5377,6 +5452,7 @@ function P.TryAutoPick(driver)
 			w.idx, P.RarityTxt(w.name, card.rarity), ruleLine))
 		state.lastPick = string.format("放逐 %d. %s", w.idx, tostring(w.name))
 		P.Recent(state.lastPick)
+		if ok then state.banishUsed = (tonumber(state.banishUsed) or 0) + 1 end
 		if ok and w.name then P.MarkBanished(w.name) end
 		if P.RefreshStrip then pcall(P.RefreshStrip) end
 		P.RefreshPanel()
@@ -5836,6 +5912,8 @@ loader:SetScript("OnEvent", function(self, event, name)
 		state.plan = nil
 		state.banished = {}
 		state.lastRuleMarks = {}
+		state.skipGold = 0
+		state.banishUsed = 0
 		state.learned = {}
 		state.knownRank = {}
 		state.itemPicks = {}

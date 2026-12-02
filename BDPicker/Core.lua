@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.26"
+P.VERSION = "2.16.27"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2618,6 +2618,72 @@ end
 P.TipShow, P.TipHide = TipShow, TipHide
 P.EnsureTip = EnsureTip
 
+function P.SpellAliases(entry)
+	local out = {}
+	if type(entry) ~= "table" then return out end
+	local id = tonumber(entry.spell)
+	if id and AZS_SpellName then
+		local nm = AZS_SpellName(id)
+		if type(nm) == "string" and nm ~= "" then out[#out + 1] = nm end
+	end
+	if type(entry.key) == "string" then
+		if AZS_SpellName then
+			local kw = AZS_SpellName(entry.key)
+			if type(kw) == "string" and kw ~= "" and kw ~= entry.key then out[#out + 1] = kw end
+		end
+		out[#out + 1] = entry.key
+		local groups = AZS_GEN and AZS_GEN.spells
+		if type(groups) == "table" then
+			for _, list in pairs(groups) do
+				if type(list) == "table" then
+					for _, sp in ipairs(list) do
+						if type(sp) == "table" and sp.key == entry.key then
+							out[#out + 1] = (P.LStr and P.LStr(sp.name)) or sp.name or entry.key
+						end
+					end
+				end
+			end
+		end
+	end
+	if entry.name then out[#out + 1] = (P.LStr and P.LStr(entry.name)) or entry.name end
+	return out
+end
+
+function P.SpellNameOf(entry)
+	local aliases = P.SpellAliases(entry)
+	return aliases[1]
+end
+
+function P.SpellMatches(entry, name)
+	if not name then return false end
+	for _, cand in ipairs(P.SpellAliases(entry)) do
+		if cand == name then return true end
+	end
+	return false
+end
+
+function P.StarterKey()
+	local token = P.CurrentClassToken and P.CurrentClassToken() or nil
+	local c = token and AZS_GEN and AZS_GEN.classByToken and AZS_GEN.classByToken[token]
+	if type(c) ~= "table" then return nil end
+	return c.starter
+end
+
+function P.StarterSpellName()
+	local key = P.StarterKey()
+	if not key then return nil end
+	local token = P.CurrentClassToken and P.CurrentClassToken() or nil
+	local list = AZS_GEN and AZS_GEN.spells and AZS_GEN.spells[token]
+	if type(list) == "table" then
+		for _, sp in ipairs(list) do
+			if type(sp) == "table" and sp.key == key then
+				return (P.LStr and P.LStr(sp.name)) or sp.name or key
+			end
+		end
+	end
+	return key
+end
+
 function P.SpellOwned(name)
 	if not name or name == "" then return false end
 	if P.SpellKeyOf(name) then return true end
@@ -2625,8 +2691,7 @@ function P.SpellOwned(name)
 	if type(abil) == "table" then
 		for _, a in ipairs(abil) do
 			if type(a) == "table" then
-				local nm = (AZS_SpellName and a.key and AZS_SpellName(a.key)) or a.key
-				if nm == name or a.key == name or a.name == name then
+				if P.SpellMatches(a, name) then
 					if (tonumber(a.rank) or 0) >= 1 then return true end
 				end
 			end
@@ -2634,6 +2699,8 @@ function P.SpellOwned(name)
 	end
 	local st = P.State
 	if st and st.learned and st.learned[name] then return true end
+	local starter = P.StarterSpellName()
+	if starter and starter == name then return true end
 	return false
 end
 
@@ -2675,7 +2742,7 @@ function P.SyncOwnedSpells()
 	if type(list) == "table" then
 		for _, sp in ipairs(list) do
 			if type(sp) == "table" then
-				local nm = (AZS_SpellName and sp.key and AZS_SpellName(sp.key)) or sp.name or sp.key
+				local nm = P.SpellNameOf(sp)
 				if nm and nm ~= "" then
 					st.learned[nm] = true
 					local r = tonumber(sp.rank) or 0
@@ -2689,7 +2756,7 @@ function P.SyncOwnedSpells()
 	if type(abil) == "table" then
 		for _, a in ipairs(abil) do
 			if type(a) == "table" and (tonumber(a.rank) or 0) >= 1 then
-				local nm = (AZS_SpellName and a.key and AZS_SpellName(a.key)) or a.name or a.key
+				local nm = P.SpellNameOf(a)
 				if nm and nm ~= "" then
 					st.learned[nm] = true
 					local r = tonumber(a.rank) or 0
@@ -2709,8 +2776,7 @@ function P.SpellRank(name)
 	if type(abil) == "table" then
 		for _, a in ipairs(abil) do
 			if type(a) == "table" then
-				local nm = (AZS_SpellName and a.key and AZS_SpellName(a.key)) or a.key
-				if nm == name or a.key == name or a.name == name then
+				if P.SpellMatches(a, name) then
 					local r = tonumber(a.rank)
 					if r and r >= 1 then return r end
 				end
@@ -2727,13 +2793,14 @@ function P.SpellRank(name)
 		local r = tonumber(s.rank)
 		if r and r >= 1 then return r end
 	end
+	local starter = P.StarterSpellName()
+	if starter and starter == name then return 1 end
 	return nil
 end
 
 function P.SpellKeyOf(name)
 	for _, s in ipairs(AZS_SPELLS or {}) do
-		local zh = (AZS_SpellName and AZS_SpellName(s.key)) or s.key
-		if zh == name or s.key == name then return s.key, s end
+		if P.SpellMatches(s, name) then return s.key, s end
 	end
 	return nil
 end
@@ -2750,8 +2817,7 @@ function P.AbilByName(name)
 	if type(abil) ~= "table" then return nil end
 	for _, a in ipairs(abil) do
 		if type(a) == "table" then
-			local nm = (AZS_SpellName and a.key and AZS_SpellName(a.key)) or a.key
-			if nm == name or a.key == name or a.name == name then return a end
+			if P.SpellMatches(a, name) then return a end
 		end
 	end
 	return nil

@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.34"
+P.VERSION = "2.16.35"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2991,46 +2991,133 @@ function P.ParseSpellText(text)
 		"deals (%d+) damage", "deals (%d+)" })
 	local radius = FirstMatch(text, { "(%d+)码范围内", "(%d+)码内", "(%d+)码", "within (%d+) yards", "(%d+) yards" })
 	local secs = FirstMatch(text, { "持续(%d+)秒", "持续 (%d+) 秒", "持续(%d+)s", "lasts (%d+) sec", "(%d+) sec" })
-	if not (hit or radius or secs) then return nil end
-	return { hit = hit, radius = radius, secs = secs }
+	local targets = FirstMatch(text, { "最多(%d+)个", "(%d+)个敌人", "up to (%d+) enem" })
+	if not (hit or radius or secs or targets) then return nil end
+	return { hit = hit, radius = radius, secs = secs, targets = targets }
 end
 
-function P.LiveOf(key)
-	local db = BDPickerDB
-	local t = db and db.liveSpell
-	if type(t) ~= "table" or not key then return nil end
-	local rec = t[key]
-	if type(rec) ~= "table" then return nil end
-	return rec
-end
-
-function P.LearnSpellBase(key)
-	if not key then return nil end
+function P.LiveDb()
 	local db = BDPickerDB
 	if not db then return nil end
-	local sp
-	for _, one in ipairs(AZS_SPELLS or {}) do
-		if type(one) == "table" and (one.key == key or tostring(one.spell) == tostring(key)) then
-			sp = one
-			break
+	db.live = db.live or {}
+	db.live.spells = db.live.spells or {}
+	db.live.spellByKey = db.live.spellByKey or {}
+	db.live.items = db.live.items or {}
+	return db.live
+end
+
+function P.SpellIdOf(name)
+	if not name or name == "" then return nil end
+	for _, sp in ipairs(AZS_SPELLS or {}) do
+		if type(sp) == "table" and P.SpellMatches(sp, name) then
+			local id = tonumber(sp.spell)
+			if id and id > 0 then return id, sp end
+			return nil, sp
 		end
 	end
-	if not sp then return nil end
-	local rank = tonumber(sp.rank) or 0
-	if rank > 1 then return nil end
-	local parsed = P.ParseSpellText(AZS_SPELLTIPS and AZS_SPELLTIPS[key])
-	local cd = tonumber(sp.cdmax)
-	if not parsed and not (cd and cd > 0) then return nil end
-	db.liveSpell = db.liveSpell or {}
-	local rec = db.liveSpell[key] or {}
+	return nil
+end
+
+function P.LiveSpell(name)
+	local live = P.LiveDb()
+	if not live then return nil end
+	local id = P.SpellIdOf(name)
+	if id and live.spells[tostring(id)] then
+		return live.spells[tostring(id)]
+	end
+	local key = P.SpellKeyByName(name)
+	local mapId = key and live.spellByKey[key]
+	if mapId and live.spells[tostring(mapId)] then
+		return live.spells[tostring(mapId)]
+	end
+	return nil
+end
+
+function P.LearnSpell(key, id, rank, cdmax, text, name)
+	if not key then return nil end
+	local live = P.LiveDb()
+	if not live then return nil end
+	local recId = tonumber(id)
+	if recId and recId > 0 then
+		recId = tostring(math.floor(recId))
+	else
+		recId = nil
+	end
+	if not recId then recId = live.spellByKey[tostring(key)] end
+	if not recId then recId = "key:" .. tostring(key) end
+	live.spellByKey[tostring(key)] = recId
+	local rec = live.spells[recId] or {}
+	rec.id = tonumber(id) or rec.id
+	rec.key = tostring(key)
+	if name and name ~= "" then rec.name = tostring(name) end
+	if not rec.name and AZS_SpellName and rec.id then rec.name = AZS_SpellName(rec.id) end
+	rec.rank = tonumber(rank) or rec.rank or 0
+	local cd = tonumber(cdmax)
+	if cd and cd > 0 then rec.cd = cd end
+	if text and text ~= "" then rec.text = tostring(text) end
+	local parsed = P.ParseSpellText(text)
 	if parsed then
 		if parsed.hit then rec.hit = parsed.hit end
 		if parsed.radius then rec.radius = parsed.radius end
 		if parsed.secs then rec.secs = parsed.secs end
+		if parsed.targets then rec.targets = parsed.targets end
 	end
-	if cd and cd > 0 then rec.cd = cd end
-	rec.rank = 1
-	db.liveSpell[key] = rec
+	rec.at = (GetTime and GetTime()) or 0
+	local rankNow = tonumber(rec.rank) or 0
+	if rankNow >= 1 then
+		rec.byRank = rec.byRank or {}
+		rec.byRank[tostring(rankNow)] = { hit = rec.hit, radius = rec.radius, secs = rec.secs,
+			targets = rec.targets, cd = rec.cd, text = rec.text, at = rec.at }
+	end
+	live.spells[recId] = rec
+	return rec
+end
+
+function P.LearnSpellTip(key)
+	if not key then return nil end
+	key = tostring(key)
+	local sp
+	for _, one in ipairs(AZS_SPELLS or {}) do
+		if type(one) == "table" and one.key == key then
+			sp = one
+			break
+		end
+	end
+	local id = sp and tonumber(sp.spell) or nil
+	local rank = sp and tonumber(sp.rank) or nil
+	local cdmax = sp and tonumber(sp.cdmax) or nil
+	local text = AZS_SPELLTIPS and AZS_SPELLTIPS[key]
+	return P.LearnSpell(key, id, rank, cdmax, text, id and AZS_SpellName and AZS_SpellName(id))
+end
+
+function P.LiveItem(name)
+	local live = P.LiveDb()
+	if not live then return nil end
+	local e = P.ItemEntry(name)
+	local key = (e and e.key) or tostring(name)
+	return live.items[key]
+end
+
+function P.LearnItem(name, count, text, slot)
+	if not name then return nil end
+	local live = P.LiveDb()
+	if not live then return nil end
+	local e = P.ItemEntry(name)
+	local key = (e and e.key) or ("name:" .. tostring(name))
+	local rec = live.items[key] or {}
+	rec.key = key
+	rec.name = tostring(name)
+	rec.slot = slot or (e and e.slot) or rec.slot
+	local n = tonumber(count) or rec.count or 1
+	if n < 1 then n = 1 end
+	rec.count = n
+	if text and text ~= "" then rec.text = tostring(text) end
+	rec.at = (GetTime and GetTime()) or 0
+	if rec.text then
+		rec.byCount = rec.byCount or {}
+		rec.byCount[tostring(n)] = rec.text
+	end
+	live.items[key] = rec
 	return rec
 end
 
@@ -3043,42 +3130,28 @@ function P.SpellFactLines(name)
 	rankNow = tonumber(spNow and spNow.rank) or 0
 	if rankNow <= 0 then rankNow = P.SpellRank(name) or (abil and tonumber(abil.rank)) or 0 end
 
-	local m = P.Mech()
-	local mech = m and m.spells and m.spells[key]
-	local live = P.LiveOf(key)
-	if mech or live then
-		local parts = {}
-		local cd = (live and live.cd) or (mech and mech.cooldown)
-		local hit = (live and live.hit) or (mech and mech.hit)
-		local radius = (live and live.radius) or (mech and mech.radius)
-		if cd and cd > 0 then parts[#parts + 1] = "冷却 " .. fmtNum(cd) .. "s" end
-		if hit and hit > 0 then parts[#parts + 1] = "伤害 " .. fmtNum(hit) end
-		if radius and radius > 0 then
-			parts[#parts + 1] = "范围 " .. fmtNum(radius) .. "m"
-		elseif mech and mech.range and mech.range > 0 then
-			parts[#parts + 1] = "距离 " .. fmtNum(mech.range) .. "m"
-		end
-		if mech and mech.targets then parts[#parts + 1] = "×" .. tostring(mech.targets) end
-		local secs = live and live.secs
-		if not secs and mech and mech.shapeData then
-			local timed = mech.shapeData[mech.shape]
-			secs = timed and timed.secs
-		end
-		if secs and secs > 0 then parts[#parts + 1] = "持续 " .. fmtNum(secs) .. "s" end
-		if #parts > 0 then
-			out[#out + 1] = { "基础值：" .. table.concat(parts, " · "), 0.84, 0.74, 0.51 }
-		else
-			out[#out + 1] = { "基础值：这张表里没有它的数据", 0.55, 0.55, 0.55 }
-		end
+	local live = P.LiveSpell(name)
+	local snap = live and live.byRank and live.byRank["1"]
+	local parts = {}
+	if snap then
+		if snap.cd and snap.cd > 0 then parts[#parts + 1] = "冷却 " .. fmtNum(snap.cd) .. "s" end
+		if snap.hit and snap.hit > 0 then parts[#parts + 1] = "伤害 " .. fmtNum(snap.hit) end
+		if snap.radius and snap.radius > 0 then parts[#parts + 1] = "范围 " .. fmtNum(snap.radius) .. "m" end
+		if snap.targets then parts[#parts + 1] = "×" .. tostring(snap.targets) end
+		if snap.secs and snap.secs > 0 then parts[#parts + 1] = "持续 " .. fmtNum(snap.secs) .. "s" end
+	end
+	if #parts > 0 then
+		out[#out + 1] = { "基础值：" .. table.concat(parts, " · "), 0.84, 0.74, 0.51 }
 	else
-		out[#out + 1] = { "基础值：没读到静态法术表（不确定）", 0.55, 0.55, 0.55 }
+		out[#out + 1] = { "基础值：等待数据更新", 0.55, 0.55, 0.55 }
 	end
 
 	if rankNow > 1 then
 		local parts = {}
 		local _, sp = P.SpellKeyOf(name)
 		local cdmax = tonumber(sp and sp.cdmax)
-		if cdmax and mech and mech.cooldown and math.abs(cdmax - mech.cooldown) > 0.05 then
+		local baseCd = snap and snap.cd
+		if cdmax and baseCd and math.abs(cdmax - baseCd) > 0.05 then
 			parts[#parts + 1] = "冷却上限 " .. fmtNum(cdmax) .. "s"
 		end
 		local acc = BDPickerDB and BDPickerDB.acc and BDPickerDB.acc[name]
@@ -3088,8 +3161,9 @@ function P.SpellFactLines(name)
 					local v = tonumber(acc[f.k]) or 0
 					if v > 0 then
 						local txt = tostring(f.label) .. " +" .. fmtNum(v) .. tostring(f.unit or "")
-						if f.k == "dmg" and mech and tonumber(mech.hit) and tonumber(mech.hit) > 0 then
-							txt = txt .. string.format("（估算伤害 %s）", fmtNum(tonumber(mech.hit) * (1 + v / 100)))
+						local hitBase = snap and snap.hit
+						if f.k == "dmg" and hitBase and hitBase > 0 then
+							txt = txt .. string.format("（估算伤害 %s）", fmtNum(hitBase * (1 + v / 100)))
 						end
 						parts[#parts + 1] = txt
 					end
@@ -3384,15 +3458,13 @@ local function StripTips(entry, idx)
 		state = string.format("获得 %d 次", lvl)
 	end
 	table.insert(lines, { string.format("%s（%s · %s）", nm, slot, state), 1, 1, 1 })
-	local eff = EffectsLine(LegendRow(nm))
-	if not eff then
-		local mline = ItemMechLine(nm)
-		if mline then eff = "初始（图鉴基础）：" .. mline end
-	end
-	if eff then
-		table.insert(lines, { "基础值：" .. eff, 0.84, 0.74, 0.51 })
+	local recItem = P.LiveItem(nm)
+	local first = recItem and recItem.byCount and recItem.byCount["1"]
+	if first and first ~= "" then
+		table.insert(lines, { "基础值：初始（游戏实测）" .. string.gsub(tostring(first), " · ", " / "),
+			0.84, 0.74, 0.51 })
 	else
-		table.insert(lines, { "基础值：这件没有静态数值表", 0.55, 0.55, 0.55 })
+		table.insert(lines, { "基础值：等待数据更新", 0.55, 0.55, 0.55 })
 	end
 	if g and g.text and g.text ~= "" then
 		local txt = string.gsub(tostring(g.text), " · ", " / ")
@@ -3492,6 +3564,10 @@ function P.RefreshStrip()
 			owned = P.SpellOwned(e.name)
 		else
 			owned = (StripWorn(e.name) ~= nil)
+		end
+		if owned and e.kind ~= "spell" and P.LearnItem then
+			local ge = StripWorn(e.name)
+			pcall(P.LearnItem, e.name, P.ItemPicks(e.name), ge and ge.text, e.cat)
 		end
 		b._owned = owned
 		if owned then
@@ -5321,12 +5397,12 @@ loader:SetScript("OnEvent", function(self, event, name)
 	end)
 	AZS.On("AZSSPELLTIP", function(msg)
 		local key = string.match(tostring(msg or ""), "^key=([^;]+)")
-		if key and P.LearnSpellBase then pcall(P.LearnSpellBase, key) end
+		if key and P.LearnSpellTip then pcall(P.LearnSpellTip, key) end
 	end)
 	AZS.On("AZSSPELLS", function()
 		if P.SyncOwnedSpells then pcall(P.SyncOwnedSpells) end
 		for _, one in ipairs(AZS_SPELLS or {}) do
-			if type(one) == "table" and one.key and P.LearnSpellBase then pcall(P.LearnSpellBase, one.key) end
+			if type(one) == "table" and one.key and P.LearnSpellTip then pcall(P.LearnSpellTip, one.key) end
 		end
 		if #state.cards > 0 then P.RefreshPanel() end
 

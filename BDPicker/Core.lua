@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.40"
+P.VERSION = "2.16.41"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2989,6 +2989,20 @@ function P.NoteSpellOwned(card)
 	if P.RefreshStrip then pcall(P.RefreshStrip) end
 end
 
+function P.MarkLastRule(name)
+	if not name then return end
+	local st = P.State
+	if type(st) ~= "table" then return end
+	st.lastRuleMarks = st.lastRuleMarks or {}
+	st.lastRuleMarks[tostring(name)] = true
+end
+
+function P.LastRuleMark(name)
+	local st = P.State
+	if type(st) ~= "table" or not st.lastRuleMarks then return nil end
+	return st.lastRuleMarks[tostring(name)] or nil
+end
+
 function P.MarkBanished(name)
 	if not name then return end
 	local st = P.State
@@ -3794,14 +3808,17 @@ function P.RefreshStrip()
 			R.right:SetWidth(th)
 			local banned = P.BanishMark(e.name)
 			local capped = (not banned) and owned and P.NameAtCap(e.name, e.kind)
-			b._mark = banned and "banish" or (capped and "cap" or nil)
+			local lastHit = (not banned) and P.LastRuleMark(e.name)
+			b._mark = banned and "banish" or (lastHit and "last" or (capped and "cap" or nil))
 			if banned then
 				for _, t in pairs(R) do t:SetTexture(0.95, 0.13, 0.13, 1) end
+			elseif lastHit then
+				for _, t in pairs(R) do t:SetTexture(1, 0.45, 0.10, 1) end
 			elseif capped then
 				for _, t in pairs(R) do t:SetTexture(1, 0.82, 0.15, 1) end
 			end
 			for _, t in pairs(R) do
-				if banned or capped then t:Show() else t:Hide() end
+				if banned or lastHit or capped then t:Show() else t:Hide() end
 			end
 		end
 		if b.lvl then
@@ -4730,10 +4747,13 @@ local function Queue(action, idx)
 	local gap = tonumber(BDPickerDB.stepGap) or 1
 	if gap < 1 then gap = 1 elseif gap > 60 then gap = 60 end
 	local wait = math.max(gap, tonumber(BDPickerDB.delay) or 0.4)
+	local hp = state.plan
+	local isLast = (action == "pick" and hp and hp.lastRule and hp.hand == state.hand and hp.pickIdx == idx) and true or false
 	local w = {
 		action = action, hand = state.hand, kind = state.kind, idx = idx,
 		name = idx and (state.cards[idx] or {})._name or nil,
 		at = now + wait, untilT = now + wait + 8, tries = 0, lastAt = nil,
+		lastRule = isLast,
 	}
 	state.waiting = w
 	P.lastTryReason = string.format("已排队：%s", action == "pick" and ("选 #" .. idx) or action)
@@ -4765,6 +4785,7 @@ function P.NoteRunTick()
 		BDPickerDB.bdWarned = nil
 		BDPickerDB.bdWarnedItem = nil
 		state.banished = {}
+		state.lastRuleMarks = {}
 		state.learned = {}
 		state.knownRank = {}
 		state.itemPicks = {}
@@ -4960,6 +4981,7 @@ function P.Plan(dry)
 		fallback = fallback, lastRule = lastHit,
 	}
 	if plan.canReroll == false then plan.canReroll = false end
+	plan.hand = state.hand
 	if not hasRules then
 
 		plan.canReroll, plan.canSkip, plan.good = false, false, false
@@ -5188,11 +5210,16 @@ function P.TryAutoPick(driver)
 		P.Accumulate(card)
 		P.lastTryReason = string.format("第1次尝试选 #%d %s（%s）", w.idx, tostring(w.name), ok and "已发出" or "失败")
 
-		local ruleLine = P.RuleLine(card) or "|cff888888规则·无（按综合评分选）|r"
+		local ruleLine = P.RuleLine(card, w.lastRule) or "|cff888888规则·无（按综合评分选）|r"
 		P.Print(string.format("|cff44ff44自动选卡|r #%d %s（%s）\n%s",
 			w.idx, P.RarityTxt(w.name, card.rarity), P.HandNamesColored() or "?", ruleLine))
 		state.lastPick = string.format("%d. %s", w.idx, tostring(w.name))
 		P.Recent("选了 " .. state.lastPick)
+		if w.lastRule and w.name then
+			P.MarkLastRule(w.name)
+			P.Log("最后升级命中：%s", tostring(w.name))
+			if P.RefreshStrip then pcall(P.RefreshStrip) end
+		end
 		if w.kind == "jewel" then P.NotePicked(card) else P.NoteSpellOwned(card) end
 		P.RefreshPanel()
 	end
@@ -5279,12 +5306,14 @@ function P.HandNamesColored()
 	return table.concat(names, ",")
 end
 
-function P.RuleLine(card)
+function P.RuleLine(card, last)
 	if type(card) ~= "table" then return nil end
 	local r = card._ruleObj
+	local idx = card._rule
+	if last and card._lastRuleObj then r, idx = card._lastRuleObj, card._lastRule end
 	if not r then return nil end
 	local kindTxt = (r.kind == "spell" and "技能") or (r.kind == "item" and "装备") or ""
-	local head = "规则·" .. kindTxt .. tostring(card._rule or "")
+	local head = "规则·" .. kindTxt .. tostring(idx or "")
 	local rname = P.RuleDisplayName(r)
 	local rr = tonumber(r.rarity)
 	local rar = (rr and rr >= 0) and (P.RARITY_CN[rr] or "?") or "不限"
@@ -5294,6 +5323,10 @@ function P.RuleLine(card)
 	if rname ~= "" then parts[#parts + 1] = rname end
 	parts[#parts + 1] = rar
 	parts[#parts + 1] = aff
+	if last and card._lastRuleObj then
+		parts[#parts + 1] = "（最后升级）"
+		return "|cffff7722" .. table.concat(parts, " ") .. "|r"
+	end
 	return "|cff66ccff" .. table.concat(parts, " ") .. "|r"
 end
 
@@ -5606,6 +5639,7 @@ loader:SetScript("OnEvent", function(self, event, name)
 		state.cards = {}
 		state.plan = nil
 		state.banished = {}
+		state.lastRuleMarks = {}
 		state.learned = {}
 		state.knownRank = {}
 		state.itemPicks = {}

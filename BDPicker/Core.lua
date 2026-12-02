@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.18"
+P.VERSION = "2.16.19"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -351,6 +351,54 @@ end
 
 P.EXPORT_CATS = { "spell", "ring", "trinket", "amulet" }
 
+local B64SET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+local function B64Enc(raw)
+	local out = {}
+	local n = #raw
+	local i = 1
+	while i <= n do
+		local a = string.byte(raw, i) or 0
+		local b = string.byte(raw, i + 1)
+		local c = string.byte(raw, i + 2)
+		local v = a * 65536 + (b or 0) * 256 + (c or 0)
+		local i1 = math.floor(v / 262144) % 64
+		local i2 = math.floor(v / 4096) % 64
+		local i3 = math.floor(v / 64) % 64
+		local i4 = v % 64
+		out[#out + 1] = string.sub(B64SET, i1 + 1, i1 + 1) .. string.sub(B64SET, i2 + 1, i2 + 1) ..
+			(b and string.sub(B64SET, i3 + 1, i3 + 1) or "=") ..
+			(c and string.sub(B64SET, i4 + 1, i4 + 1) or "=")
+		i = i + 3
+	end
+	return table.concat(out)
+end
+
+local B64MAP
+local function B64Dec(txt)
+	if not B64MAP then
+		B64MAP = {}
+		for k = 1, 64 do B64MAP[string.byte(B64SET, k)] = k - 1 end
+	end
+	local out = {}
+	local buf, bits = 0, 0
+	local n = #txt
+	for i = 1, n do
+		local ch = string.byte(txt, i)
+		if ch and B64MAP[ch] then
+			buf = buf * 64 + B64MAP[ch]
+			bits = bits + 6
+			if bits >= 8 then
+				bits = bits - 8
+				local p = math.floor(buf / (2 ^ bits)) % 256
+				out[#out + 1] = string.char(p)
+				buf = buf % (2 ^ bits)
+			end
+		end
+	end
+	return table.concat(out)
+end
+
 local function EscTok(v)
 	v = tostring(v or "")
 	v = string.gsub(v, "%%", "%%25")
@@ -386,14 +434,19 @@ function P.ExportBuildText(i)
 				EscTok(r.affix or "不限") .. "," .. tostring(tonumber(r.picks) or 0)
 		end
 	end
-	return table.concat(parts, "|")
+	local plain = table.concat(parts, "|")
+	return "BDP2:" .. B64Enc(plain)
 end
 
 function P.DecodeBuildText(text)
 	if type(text) ~= "string" then return nil, "内容是空的" end
-	local src = string.gsub(text, "^%s+", "")
-	src = string.gsub(src, "%s+$", "")
+	local src = string.gsub(text, "%s", "")
 	if src == "" then return nil, "内容是空的" end
+	if string.sub(src, 1, 5) == "BDP2:" then
+		local plain = B64Dec(string.sub(src, 6))
+		if string.sub(plain, 1, 4) ~= "BDP2" then return nil, "构筑串损坏（解码后不是 BDPicker 格式）" end
+		src = plain
+	end
 	if string.sub(src, 1, 4) ~= "BDP2" then return nil, "不是 BDPicker 的构筑串（应以 BDP2 开头）" end
 	local toks = {}
 	for t in string.gmatch(src, "[^|]+") do toks[#toks + 1] = t end
@@ -4138,6 +4191,20 @@ local function HandleCommand(msg)
 		P.Help()
 	elseif cmd == "config" or cmd == "设置" then
 		if P.OpenSettings then P.OpenSettings() else Print("设置界面未加载") end
+	elseif cmd == "export" or cmd == "导出" then
+		if P.OpenSettings then pcall(P.OpenSettings) end
+		if P.Settings and P.Settings.BuildIOOpen then
+			P.Settings.BuildIOOpen("export")
+		else
+			Print("设置界面未加载，先 /bdp config")
+		end
+	elseif cmd == "import" or cmd == "导入" then
+		if P.OpenSettings then pcall(P.OpenSettings) end
+		if P.Settings and P.Settings.BuildIOOpen then
+			P.Settings.BuildIOOpen("import")
+		else
+			Print("设置界面未加载，先 /bdp config")
+		end
 	elseif cmd == "panel" then
 		BDPickerDB.show = not BDPickerDB.show
 		P.RefreshPanel()

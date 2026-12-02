@@ -1254,136 +1254,169 @@ do
 	end)
 	buildList.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, -460)
 
-	local expBtn = MakeButton(frame, 118, 20, "导出构筑", function() S.ExportBuildPopup() end)
+	local expBtn = MakeButton(frame, 118, 20, "导出构筑", function() S.BuildIOOpen("export") end)
 	expBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, -660)
-	local impBtn = MakeButton(frame, 118, 20, "导入构筑", function() S.ImportBuildPopup() end)
+	local impBtn = MakeButton(frame, 118, 20, "导入构筑", function() S.BuildIOOpen("import") end)
 	impBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 132, -660)
+	S.exportBtn, S.importBtn = expBtn, impBtn
 
 	local biFrame
+
 	local function BiFrame()
 		if biFrame then return biFrame end
-		local f = CreateFrame("Frame", nil, frame)
+		local f = CreateFrame("Frame", nil, UIParent)
 		f._noSync = true
-		f:SetWidth(580)
-		f:SetHeight(212)
-		f:SetPoint("CENTER", frame, "CENTER", 0, 30)
+		f:SetWidth(600)
+		f:SetHeight(232)
+		f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
 		pcall(function() f:SetFrameStrata("DIALOG") end)
-		f:SetFrameLevel((frame:GetFrameLevel() or 600) + 40)
-		Skin(f)
-		f:SetBackdropColor(0, 0, 0, 0.92)
+		pcall(function() f:SetFrameLevel(1200) end)
+		pcall(function() f:Raise() end)
+
+		f.bg = f:CreateTexture(nil, "BACKGROUND")
+		f.bg:SetAllPoints(f)
+		f.bg:SetTexture(0.03, 0.03, 0.04, 0.97)
+		f.edge = f:CreateTexture(nil, "BORDER")
+		f.edge:SetAllPoints(f)
+		f.edge:SetTexture(0.85, 0.7, 0.3, 0.45)
 
 		f.title = f:CreateFontString(nil, "OVERLAY")
 		P.ApplyFont(f.title, 13, "OUTLINE")
-		f.title:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -10)
+		f.title:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -12)
 		f.title:SetText("")
 
 		f.tip = f:CreateFontString(nil, "OVERLAY")
 		P.ApplyFont(f.tip, 9)
-		f.tip:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -32)
-		f.tip:SetWidth(552)
+		f.tip:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -36)
+		f.tip:SetWidth(568)
 		f.tip:SetJustifyH("LEFT")
 		f.tip:SetText("")
 
 		f.box = CreateFrame("EditBox", nil, f)
-		f.box:SetWidth(552)
-		f.box:SetHeight(22)
-		f.box:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -58)
+		f.box:SetWidth(568)
+		f.box:SetHeight(24)
+		f.box:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -60)
 		f.box:SetAutoFocus(false)
-		f.box:SetMaxLetters(4000)
+		pcall(function() f.box:SetMaxLetters(6000) end)
 		P.ApplyFont(f.box, 10)
-		f.box:SetTextInsets(4, 4, 0, 0)
-		Skin(f.box)
-		f.box:SetBackdropColor(0, 0, 0, 0.65)
+		f.box:SetTextInsets(5, 5, 0, 0)
+		f.box.bg = f.box:CreateTexture(nil, "BACKGROUND")
+		f.box.bg:SetAllPoints(f.box)
+		f.box.bg:SetTexture(0, 0, 0, 0.7)
 		f.box:SetScript("OnEscapePressed", function(self) self:ClearFocus(); f:Hide() end)
 
 		f.btnA = MakeButton(f, 150, 20, "导入整个构筑", function() end)
-		f.btnA:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -92)
+		f.btnA:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -94)
 		f.btnB = MakeButton(f, 150, 20, "只导入技能/物品", function() end)
-		f.btnB:SetPoint("TOPLEFT", f, "TOPLEFT", 174, -92)
+		f.btnB:SetPoint("TOPLEFT", f, "TOPLEFT", 176, -94)
 		f.btnC = MakeButton(f, 80, 20, "取消", function() f:Hide() end)
-		f.btnC:SetPoint("TOPLEFT", f, "TOPLEFT", 334, -92)
-		f.btnA:SetFrameLevel(f:GetFrameLevel() + 5)
-		f.btnB:SetFrameLevel(f:GetFrameLevel() + 5)
-		f.btnC:SetFrameLevel(f:GetFrameLevel() + 5)
+		f.btnC:SetPoint("TOPLEFT", f, "TOPLEFT", 336, -94)
 
 		f.note = f:CreateFontString(nil, "OVERLAY")
 		P.ApplyFont(f.note, 9)
-		f.note:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -122)
-		f.note:SetWidth(552)
+		f.note:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -126)
+		f.note:SetWidth(568)
 		f.note:SetJustifyH("LEFT")
-		f.note:SetText("|cff888888导出串只含构筑内容（技能/戒指/饰品/护符 + 优先级规则），不含目标上限；导入只会往后面追加，不会覆盖现有构筑和规则|r")
+		f.note:SetText("")
+
 		f:Hide()
 		biFrame = f
+		S.biFrame = f
 		return f
 	end
 
-	function S.ExportBuildPopup()
-		local f = BiFrame()
-		local text, err = P.ExportBuildText()
-		if not text then
-			P.Print("导出失败：" .. tostring(err or "未知原因"))
-			return
+	local function FillIOText(f, mode, text)
+		if mode == "export" then
+			local cur = P.CurrentBuild()
+			f.title:SetText(string.format("导出构筑 · |cffffffff%s|r", tostring(cur and cur.name or "?")))
+			f.tip:SetText("|cffffe0a0下面这一串就是整套构筑（乱码是正常的）：Ctrl+A 全选、Ctrl+C 复制，发给别人就能导入|r")
+			f.note:SetText("|cff888888串里含技能/戒指/饰品/护符 + 优先级规则；不含目标上限。导入只往后面追加，不覆盖现有的|r")
+			f.box:SetText(text or "")
+			f.btnA.text:SetText("全选")
+			f.btnA:SetScript("OnClick", function()
+				f.box:SetFocus()
+				pcall(function() f.box:HighlightText() end)
+				P.Print("已全选，Ctrl+C 复制即可（共 %d 个字符）", #tostring(text or ""))
+			end)
+			f.btnB:Hide()
+			f.btnC.text:SetText("关闭")
+			f.btnC:ClearAllPoints()
+			f.btnC:SetPoint("TOPLEFT", f, "TOPLEFT", 176, -94)
+			f.btnC:Show()
+		else
+			f.title:SetText("导入构筑")
+			f.tip:SetText("|cffffe0a0把别人给的构筑串粘到下面（Ctrl+V），再选导入方式|r")
+			f.note:SetText("|cff888888整个构筑 = 新加一套（含它的优先级规则），排在构筑列表最后；只导入技能/物品 = 并进当前构筑末尾，规则不动|r")
+			f.box:SetText("")
+			f.btnA.text:SetText("导入整个构筑")
+			f.btnA:SetScript("OnClick", function() S.ApplyImport("build") end)
+			f.btnB.text:SetText("只导入技能/物品")
+			f.btnB:SetScript("OnClick", function() S.ApplyImport("items") end)
+			f.btnB:ClearAllPoints()
+			f.btnB:SetPoint("TOPLEFT", f, "TOPLEFT", 176, -94)
+			f.btnB:Show()
+			f.btnC.text:SetText("取消")
+			f.btnC:ClearAllPoints()
+			f.btnC:SetPoint("TOPLEFT", f, "TOPLEFT", 336, -94)
+			f.btnC:Show()
 		end
-		local cur = P.CurrentBuild()
-		f.title:SetText(string.format("导出构筑 · |cffffffff%s|r", tostring(cur and cur.name or "?")))
-		f.tip:SetText("|cffffe0a0下面这一串就是整套构筑：Ctrl+A 全选、Ctrl+C 复制，发给别人就能导入|r")
-		f.note:SetText("|cff888888导出串只含构筑内容（技能/戒指/饰品/护符 + 优先级规则），不含目标上限；导入只会往后面追加，不会覆盖现有构筑和规则|r")
-		f.box:SetText(text)
-		f.btnA.text:SetText("全选")
-		f.btnA:SetScript("OnClick", function()
-			f.box:SetFocus()
-			if f.box.HighlightText then pcall(function() f.box:HighlightText() end) end
-			P.Print("已全选，Ctrl+C 复制即可（共 %d 个字符）", #text)
-		end)
-		f.btnB:Hide()
-		f.btnC.text:SetText("关闭")
-		f.btnC:ClearAllPoints()
-		f.btnC:SetPoint("TOPLEFT", f, "TOPLEFT", 174, -92)
-		f.btnC:Show()
-		f:Show()
-		f.box:SetFocus()
-		if f.box.HighlightText then pcall(function() f.box:HighlightText() end) end
 	end
 
-	function S.ImportBuildPopup()
-		local f = BiFrame()
-		f.title:SetText("导入构筑")
-		f.tip:SetText("|cffffe0a0把别人给的构筑串粘到下面（Ctrl+V），然后选导入方式|r")
-		f.note:SetText("|cff888888整个构筑 = 新加一套（含它的优先级规则），排在构筑列表最后；只导入技能/物品 = 把内容并进当前构筑的末尾，规则不动|r")
-		f.box:SetText("")
-		f.btnA.text:SetText("导入整个构筑")
-		f.btnA:SetScript("OnClick", function() S.ApplyImport("build") end)
-		f.btnB.text:SetText("只导入技能/物品")
-		f.btnB:SetScript("OnClick", function() S.ApplyImport("items") end)
-		f.btnB:SetPoint("TOPLEFT", f, "TOPLEFT", 174, -92)
-		f.btnB:Show()
-		f.btnC.text:SetText("取消")
-		f.btnC:ClearAllPoints()
-		f.btnC:SetPoint("TOPLEFT", f, "TOPLEFT", 334, -92)
-		f.btnC:Show()
-		f:Show()
-		f.box:SetFocus()
+	function S.BuildIOOpen(mode)
+		local text
+		if mode == "export" then
+			local err
+			text, err = P.ExportBuildText()
+			if not text then
+				P.Print("导出失败：%s", tostring(err or "没有选中的构筑"))
+				return
+			end
+		end
+		local ok, err2 = pcall(function()
+			local f = BiFrame()
+			FillIOText(f, mode, text)
+			f:Show()
+			if mode == "import" then
+				f.box:SetText("")
+				f.box:SetFocus()
+			end
+		end)
+		if not ok then
+			P.Print("窗口打开失败：%s", tostring(err2))
+			if text then
+				P.Print("构筑串如下（请整行复制）：")
+				local i2 = 1
+				while i2 <= #text do
+					P.Print("%s", string.sub(text, i2, i2 + 249))
+					i2 = i2 + 250
+				end
+			end
+			return
+		end
+		if mode == "export" then
+			P.Print("已生成构筑串（%d 个字符），窗口里已全选，Ctrl+C 即可", #text)
+		end
 	end
 
 	function S.ApplyImport(mode)
-		local f = BiFrame()
-		local text = f.box:GetText() or ""
+		local f = biFrame
+		local text = f and f.box:GetText() or ""
 		local data, err = P.DecodeBuildText(text)
 		if not data then
-			P.Print("导入失败：" .. tostring(err or "未知原因"))
+			P.Print("导入失败：%s", tostring(err or "未知原因"))
 			return
 		end
 		local ok, res = P.ImportBuildData(data, mode)
 		if not ok then
-			P.Print("导入失败：" .. tostring(res or "未知原因"))
+			P.Print("导入失败：%s", tostring(res or "未知原因"))
 			return
 		end
 		if mode == "build" then
-			P.Print("已导入构筑「%s」，已追加到构筑列表最后（没有切换过去，需要时点它一下）", tostring(res))
+			P.Print("已导入构筑「%s」，已追加到构筑列表最后（没有切过去，需要时点它一下）", tostring(res))
 		else
 			P.Print("已把 %s 项技能/物品并进当前构筑的末尾", tostring(res))
 		end
-		f:Hide()
+		if f then f:Hide() end
 		if S.Refresh then S.Refresh() end
 		if S.RefreshBuilds then S.RefreshBuilds() end
 		if S.RefreshRun then S.RefreshRun() end

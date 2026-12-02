@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.12"
+P.VERSION = "2.16.13"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2267,6 +2267,25 @@ end
 P.TipShow, P.TipHide = TipShow, TipHide
 P.EnsureTip = EnsureTip
 
+function P.SpellOwned(name)
+	if not name or name == "" then return false end
+	if P.SpellKeyOf(name) then return true end
+	local abil = _G.AZS_ABILITIES
+	if type(abil) == "table" then
+		for _, a in ipairs(abil) do
+			if type(a) == "table" then
+				local nm = (AZS_SpellName and a.key and AZS_SpellName(a.key)) or a.key
+				if nm == name or a.key == name or a.name == name then
+					if (tonumber(a.rank) or 0) >= 1 then return true end
+				end
+			end
+		end
+	end
+	local st = P.State
+	if st and st.learned and st.learned[name] then return true end
+	return false
+end
+
 function P.SpellKeyOf(name)
 	for _, s in ipairs(AZS_SPELLS or {}) do
 		local zh = (AZS_SpellName and AZS_SpellName(s.key)) or s.key
@@ -2355,21 +2374,50 @@ P.ApplyFont = ApplyFont
 
 local PANEL_W = 376
 local TITLE_Y = -6
-local CARD_Y = -74
 local ROW_H = 36
 local MAX_ROW_H = 46
 local MIN_ROW_H = 16
 local BAR_H = 18
-local STRIP_ICON = 18
 local STRIP_GAP = 2
-local STRIP_ROW_GAP = 4
+local STRIP_ICON_ROWS = 2
+local STRIP_MIN_SIZE = 26
+local STRIP_MAX_SIZE = 44
+local STRIP_DEF_SIZE = 26
+local STRIP_TOP = TITLE_Y - 20
+local STRIP_CARDS_GAP = 12
+local PROTECT_H = 4 * MIN_ROW_H + BAR_H
 
-local PROTECT_H = -CARD_Y + 4 * MIN_ROW_H + BAR_H
+local function StripIconSize()
+	local v = tonumber(BDPickerDB and BDPickerDB.stripSize) or STRIP_DEF_SIZE
+	if v < STRIP_MIN_SIZE then v = STRIP_MIN_SIZE elseif v > STRIP_MAX_SIZE then v = STRIP_MAX_SIZE end
+	return math.floor(v + 0.5)
+end
+
+local function StripHeight()
+	return (StripIconSize() + STRIP_GAP) * STRIP_ICON_ROWS
+end
+
+local function CardYTop()
+	return STRIP_TOP - StripHeight() - STRIP_CARDS_GAP
+end
+P.StripIconSize, P.StripHeight, P.CardYTop = StripIconSize, StripHeight, CardYTop
+
+function P.SetStripSize(v)
+	local n = tonumber(v) or STRIP_DEF_SIZE
+	n = math.floor(n + 0.5)
+	if n < STRIP_MIN_SIZE then n = STRIP_MIN_SIZE elseif n > STRIP_MAX_SIZE then n = STRIP_MAX_SIZE end
+	if BDPickerDB and BDPickerDB.stripSize ~= n then
+		BDPickerDB.stripSize = n
+		if P.RefreshPanel then pcall(P.RefreshPanel) end
+	end
+	return n
+end
+P.STRIP_MIN_SIZE, P.STRIP_MAX_SIZE = STRIP_MIN_SIZE, STRIP_MAX_SIZE
 
 local strip = CreateFrame("Frame", "BDPickerStrip", panel)
-strip:SetPoint("TOPLEFT", panel, "TOPLEFT", 6, TITLE_Y - 16)
-strip:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -6, TITLE_Y - 16)
-strip:SetHeight((STRIP_ICON + STRIP_ROW_GAP) * 2)
+strip:SetPoint("TOPLEFT", panel, "TOPLEFT", 6, STRIP_TOP)
+strip:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -6, STRIP_TOP)
+strip:SetHeight(StripHeight())
 panel._strip = strip
 local stripBtns = {}
 local SLOT_CN = { ring = "戒指", trinket = "饰品", amulet = "护符" }
@@ -2454,13 +2502,14 @@ local function StripBtn(i)
 	local b = stripBtns[i]
 	if b then return b end
 	b = CreateFrame("Frame", nil, strip)
-	b:SetWidth(STRIP_ICON)
-	b:SetHeight(STRIP_ICON)
+	b:SetWidth(StripIconSize())
+	b:SetHeight(StripIconSize())
+	b:SetFrameLevel((strip:GetFrameLevel() or 0) + 2)
 	b:EnableMouse(true)
 	b.icon = b:CreateTexture(nil, "ARTWORK")
 	b.icon:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
-	b.icon:SetWidth(STRIP_ICON)
-	b.icon:SetHeight(STRIP_ICON)
+	b.icon:SetWidth(StripIconSize())
+	b.icon:SetHeight(StripIconSize())
 	b:SetScript("OnEnter", function(self)
 		if not self._entry then return end
 		P.TipShow(self, StripTips(self._entry, self._idx))
@@ -2481,26 +2530,31 @@ function P.RefreshStrip()
 		end
 	end
 	if #order == 0 then strip:Hide(); return end
+	local size = StripIconSize()
 	local w = ((panel and panel:GetWidth()) or PANEL_W) - 14
-	local per = math.floor((w + STRIP_GAP) / (STRIP_ICON + STRIP_GAP))
+	local per = math.floor((w + STRIP_GAP) / (size + STRIP_GAP))
 	if per < 1 then per = 1 end
-	local maxN = per * 2
-	strip:SetHeight((STRIP_ICON + STRIP_ROW_GAP) * 2)
+	local maxN = per * STRIP_ICON_ROWS
+	strip:SetHeight(StripHeight())
 	strip:Show()
 	for i, e in ipairs(order) do
 		if i > maxN then break end
 		local b = StripBtn(i)
 		local col = math.floor((i - 1) / per)
 		local k = (i - 1) % per
+		b:SetWidth(size)
+		b:SetHeight(size)
+		b.icon:SetWidth(size)
+		b.icon:SetHeight(size)
 		b:ClearAllPoints()
-		b:SetPoint("TOPLEFT", strip, "TOPLEFT", k * (STRIP_ICON + STRIP_GAP), -(col * (STRIP_ICON + STRIP_ROW_GAP)))
+		b:SetPoint("TOPLEFT", strip, "TOPLEFT", k * (size + STRIP_GAP), -(col * (size + STRIP_GAP)))
 		b._entry, b._idx = e, i
 		local ie = P.ItemEntry(e.name)
 		local icon = (ie and ie.icon) or P.IconFor(e.kind, e.name)
 		b.icon:SetTexture(P.IconPath(icon))
 		local owned
 		if e.kind == "spell" then
-			owned = (P.SpellKeyOf(e.name) ~= nil)
+			owned = P.SpellOwned(e.name)
 		else
 			owned = (StripWorn(e.name) ~= nil)
 		end
@@ -2713,8 +2767,8 @@ local function BuildUI()
 
 	local function MakeRow(i)
 		local r = CreateFrame("Frame", nil, panel)
-		r:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, CARD_Y - (i - 1) * ROW_H)
-		r:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -4, CARD_Y - (i - 1) * ROW_H)
+		r:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, CardYTop() - (i - 1) * ROW_H)
+		r:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -4, CardYTop() - (i - 1) * ROW_H)
 		r:SetHeight(34)
 		r:EnableMouse(true)
 		r:SetFrameLevel((panel:GetFrameLevel() or 0) + 3)
@@ -2904,8 +2958,8 @@ local function LayoutRows(rowH, shown, fontSize)
 		if not r then break end
 		r._clipped = (shown and i > shown) or nil
 		r:ClearAllPoints()
-		r:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, CARD_Y - (i - 1) * rowH)
-		r:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -4, CARD_Y - (i - 1) * rowH)
+		r:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, CardYTop() - (i - 1) * rowH)
+		r:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -4, CardYTop() - (i - 1) * rowH)
 		r:SetHeight(rowH - 2)
 		local icon = math.min(rowH - 6, 28)
 		if icon < 12 then icon = 12 end
@@ -2973,7 +3027,7 @@ function P.RefreshPanel()
 	if panel._gear then panel._gear:Show() end
 	if panel._grip then panel._grip:Show() end
 
-	local needH = -CARD_Y + 4 * ROW_H + BAR_H
+	local needH = -CardYTop() + 4 * ROW_H + BAR_H
 	local keep = tonumber(BDPickerDB.panelH)
 	local h
 	if panel._sizing then
@@ -2984,7 +3038,7 @@ function P.RefreshPanel()
 	if h < 44 then h = 44 end
 	panel:SetHeight(h)
 
-	local avail = h + CARD_Y - BAR_H
+	local avail = h + CardYTop() - BAR_H
 	local want = tonumber(BDPickerDB.panelFont) or 11
 	if want < 8 then want = 8 elseif want > 16 then want = 16 end
 
@@ -3214,6 +3268,16 @@ local function OnCards(msg)
 	end
 
 	ScoreHand(state.kind, state.cards)
+
+	if state.kind == "spell" then
+		state.learned = state.learned or {}
+		for _, card in ipairs(state.cards) do
+			local nm = card._name
+			local nw = tonumber(card.new) or 0
+			local rk = tonumber(card.rank) or 0
+			if nm and nw ~= 1 and rk > 0 then state.learned[nm] = true end
+		end
+	end
 
 	for i, card in ipairs(state.cards) do
 		local reason = P.CardCapReason(state.kind, card)

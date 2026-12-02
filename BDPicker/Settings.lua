@@ -1266,97 +1266,70 @@ rhint:SetText("|cff888888从上到下 = 优先高→低，第一条命中的生�
 
 local dragWatch
 
-function S.StartBuildDrag(cat, name)
-	if not name then return end
+local function FrameHit(f)
+	if not f or not MouseIsOver then return false end
+	local ok, v = pcall(MouseIsOver, f)
+	return (ok and v) and true or false
+end
 
-	if P.StateOf(name, cat) ~= "build" then return end
-	local function endDrag()
-		if not S.drag then return end
-		S.drag = nil
-		if S.RefreshBuilds then S.RefreshBuilds() end
-		if P.OnDBChanged then pcall(P.OnDBChanged) end
+local function RulesDropTarget(d)
+	if not ruleList then return nil end
+	local rows = ruleList.rows
+	local firstIdx = math.floor((ruleList.offset or 0) / ROW_H) + 1
+	for i, r in ipairs(rows or {}) do
+		if r:IsShown() then
+			local view = ruleList.items[firstIdx + i - 1]
+			if view and FrameHit(r) then return view.idx, true end
+		end
+	end
+	local lf = ruleList.scroll
+	if lf and FrameHit(lf) then return nil, true end
+	return nil, false
+end
+
+function S.BuildDragTick(d)
+	if not d then return end
+
+	local down = false
+	if IsMouseButtonDown then
+		local ok, v = pcall(IsMouseButtonDown, "LeftButton")
+		down = (ok and v) and true or false
+	else
+		down = true
 	end
 
-	S.drag = { cat = cat, name = name, at = (GetTime and GetTime() or 0), active = false, done = false }
+	local now = (GetTime and GetTime() or 0)
+	if down and not d.active then
+		if now - (d.at or 0) < 0.3 then return end
+		d.active = true
+		if P.TipHide then pcall(P.TipHide) end
+		if P.Log then pcall(P.Log, "长按生效，开始拖拽 %s（%s）", tostring(d.name), tostring(d.cat)) end
+		if S.RefreshBuilds then S.RefreshBuilds() end
+	end
 
-	if not dragWatch then
-		dragWatch = CreateFrame("Frame")
-		dragWatch._noSync = true
-		dragWatch:SetScript("OnUpdate", function()
-			local d = S.drag
-			if not d then
-				dragWatch:Hide()
-				return
-			end
-
-			local down = false
-			if IsMouseButtonDown then
-				local ok, v = pcall(IsMouseButtonDown, "LeftButton")
-				down = (ok and v) and true or false
-			else
-				down = true
-			end
-			if not down then
-				dragWatch:Hide()
-				if d.active then
-					endDrag()
-				else
-					S.drag = nil
-					if S.RefreshBuilds then S.RefreshBuilds() end
-				end
-				return
-			end
-
-			local now = (GetTime and GetTime() or 0)
-			if not d.active then
-				if now - (d.at or 0) < 0.3 then return end
-				d.active = true
-				if P.TipHide then pcall(P.TipHide) end
+	if d.active and not d.done then
+		local beforeIdx, over = RulesDropTarget(d)
+		if over then
+			d.done = true
+			local kind = P.RuleKind(d.cat)
+			local ok2, how = P.InsertRuleAt(kind, d.name, beforeIdx)
+			if ok2 then
+				P.Print(string.format("已把 %s 加入优先级规则（%s）", tostring(d.name),
+					how == "moved" and "挪到落点" or "插到落点"))
+				if P.Rescore then pcall(P.Rescore) end
 				if S.RefreshBuilds then S.RefreshBuilds() end
+				if S.RefreshRules then S.RefreshRules() end
+			else
+				P.Print("没加上：" .. tostring(how or "未知原因"))
 			end
+			return
+		end
 
-			if not d.done and ruleList and MouseIsOver then
-				local rows = ruleList.rows
-				local firstIdx = math.floor((ruleList.offset or 0) / ROW_H) + 1
-				local dropped, beforeIdx
-				for i, r in ipairs(rows) do
-					if r:IsShown() then
-						local ok, hover = pcall(MouseIsOver, r)
-						if ok and hover then
-							local view = ruleList.items[firstIdx + i - 1]
-							beforeIdx = view and view.idx or nil
-							dropped = true
-							break
-						end
-					end
-				end
-				if not dropped then
-					local ok, over = pcall(MouseIsOver, ruleList)
-					if ok and over then dropped, beforeIdx = true, nil end
-				end
-				if dropped then
-					d.done = true
-					local kind = P.RuleKind(d.cat)
-					local ok2, how = P.InsertRuleAt(kind, d.name, beforeIdx)
-					if ok2 then
-						P.Print(string.format("已把 %s 加入优先级规则（%s）", tostring(d.name),
-							how == "moved" and "挪到落点" or "插到落点"))
-						if P.Rescore then pcall(P.Rescore) end
-						if S.RefreshBuilds then S.RefreshBuilds() end
-						if S.RefreshRules then S.RefreshRules() end
-					else
-						P.Print("没加上：" .. tostring(how or "未知原因"))
-					end
-					return
-				end
-			end
-
-			if not buildList or not MouseIsOver then return end
+		if buildList then
 			local rows, firstIdx = buildList.rows, math.floor(buildList.offset / ROW_H) + 1
 			for i, r in ipairs(rows) do
 				if r:IsShown() then
-					local ok, hover = pcall(MouseIsOver, r)
-					if ok and hover then
+					if FrameHit(r) then
 						local idx = firstIdx + i - 1
 						local target = buildList.items[idx]
 						if target and target.name and target.state == "build" and
@@ -1369,6 +1342,32 @@ function S.StartBuildDrag(cat, name)
 					end
 				end
 			end
+		end
+	end
+
+	if not down then
+		dragWatch:Hide()
+		S.drag = nil
+		if S.RefreshBuilds then S.RefreshBuilds() end
+		if P.OnDBChanged then pcall(P.OnDBChanged) end
+	end
+end
+
+S._BuildDragTick = function() return S.BuildDragTick(S.drag) end
+
+function S.StartBuildDrag(cat, name)
+	if not name then return end
+
+	if P.StateOf(name, cat) ~= "build" then return end
+
+	S.drag = { cat = cat, name = name, at = (GetTime and GetTime() or 0), active = false, done = false }
+
+	if not dragWatch then
+		dragWatch = CreateFrame("Frame")
+		dragWatch._noSync = true
+		dragWatch:SetScript("OnUpdate", function()
+			if not S.drag then dragWatch:Hide(); return end
+			S.BuildDragTick(S.drag)
 		end)
 	end
 	dragWatch:Show()
@@ -1714,6 +1713,84 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 		end
 	end
 	S.syncColors()
+
+	local STRIP_MIN = (P.STRIP_MIN_SIZE or 26)
+	local STRIP_MAX = (P.STRIP_MAX_SIZE or 44)
+
+	local iconLabel = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(iconLabel, 10)
+	iconLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 700, COLOR_Y - 4)
+	iconLabel:SetText("|cffccccccBD 图标大小|r")
+
+	local track = CreateFrame("Frame", nil, frame)
+	track:SetWidth(120)
+	track:SetHeight(16)
+	track:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 786, COLOR_Y)
+	track.bg = track:CreateTexture(nil, "BACKGROUND")
+	track.bg:SetAllPoints(track)
+	track.bg:SetTexture(0, 0, 0, 0.6)
+	track:EnableMouse(false)
+
+	local thumb = CreateFrame("Button", nil, track)
+	thumb:SetWidth(10)
+	thumb:SetHeight(16)
+	thumb:SetFrameLevel((track:GetFrameLevel() or 0) + 2)
+	thumb.bg = thumb:CreateTexture(nil, "ARTWORK")
+	thumb.bg:SetAllPoints(thumb)
+	thumb.bg:SetTexture(0.9, 0.78, 0.35, 1)
+	thumb:EnableMouse(true)
+	thumb._noSync = true
+
+	local sizeVal = frame:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(sizeVal, 10, "OUTLINE")
+	sizeVal:SetPoint("LEFT", track, "RIGHT", 6, 0)
+	sizeVal:SetWidth(28)
+	sizeVal:SetJustifyH("LEFT")
+
+	S.syncStripSize = function()
+		local v = P.StripIconSize()
+		local span = math.max(1, STRIP_MAX - STRIP_MIN)
+		local p = math.min(1, math.max(0, (v - STRIP_MIN) / span))
+		thumb:ClearAllPoints()
+		thumb:SetPoint("TOPLEFT", track, "TOPLEFT", p * (track:GetWidth() - 10), 0)
+		sizeVal:SetText(string.format("%d px", v))
+	end
+
+	local function ApplyCursorSize()
+		local ok, cx, cy = pcall(GetCursorPosition)
+		if not ok then return end
+		local sc = (frame.GetScale and frame:GetScale()) or 1
+		local l, r = track:GetLeft(), track:GetRight()
+		if not l or not r or r <= l then return end
+		local x = cx / sc
+		local p = math.min(1, math.max(0, (x - l) / (r - l)))
+		P.SetStripSize(STRIP_MIN + p * (STRIP_MAX - STRIP_MIN))
+		S.syncStripSize()
+	end
+
+	thumb:SetScript("OnMouseDown", function()
+		S._sizeDrag = true
+		ApplyCursorSize()
+	end)
+	thumb:SetScript("OnMouseUp", function() S._sizeDrag = false; S.syncStripSize() end)
+	thumb:SetScript("OnHide", function() S._sizeDrag = false end)
+	thumb:SetScript("OnUpdate", function()
+		if not S._sizeDrag then return end
+		if IsMouseButtonDown then
+			local ok, down = pcall(IsMouseButtonDown, "LeftButton")
+			if not ok or not down then S._sizeDrag = false; return end
+		end
+		ApplyCursorSize()
+	end)
+	thumb:SetScript("OnEnter", function(self)
+		P.TipShow(self, {
+			{ "BD 图标大小", 1, 1, 1 },
+			{ "主窗顶部 BD 图标条的图标边长（" .. STRIP_MIN .. "–" .. STRIP_MAX .. " 像素，默认 26）。", 0.8, 0.8, 0.8 },
+			{ "按住这个金色小方块左右拖动即可实时改变；图标放大后主窗卡片区会相应下移。", 0.75, 0.75, 0.75 },
+		})
+	end)
+	thumb:SetScript("OnLeave", function() P.TipHide() end)
+	S.syncStripSize()
 
 	local maxLabel = frame:CreateFontString(nil, "OVERLAY")
 	P.ApplyFont(maxLabel, 10)
@@ -2088,6 +2165,7 @@ function S.Refresh()
 		if w then if showBuild then w:Hide() else w:Show() end end
 	end
 	if not isBuild and S.syncColors then S.syncColors() end
+	if S.syncStripSize then S.syncStripSize() end
 	if isBuild then
 		S.RefreshCatalog(searchBox and searchBox:GetText() or "")
 		S.RefreshBuilds()

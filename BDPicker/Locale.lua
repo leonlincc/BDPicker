@@ -218,6 +218,11 @@ local D = {
 	["点下面的按钮后，这一手及之后的自动选装备会继续按算法进行。"] = "After you confirm, this hand and later auto-picks keep using the algorithm.",
 	["现在还没有任何技能优先级规则，自动选技能只能按算法综合评分推荐，不一定是你要的那张。"] = "No spell priority rules yet, so auto-pick falls back to the algorithm score and may not be the card you want.",
 	["点下面的按钮后，这一手及之后的自动选技能会继续按算法进行。"] = "After you confirm, this hand and later auto-picks keep using the algorithm.",
+	["BD 图标大小"] = "BD icon size",
+	["主窗顶部 BD 图标条的图标边长（"] = "Icon edge length of the BD strip (",
+	[" 像素，默认 26）。"] = " px, default 26).",
+	["按住这个金色小方块左右拖动即可实时改变；图标放大后主窗卡片区会相应下移。"] = "Drag the gold handle left/right to change it live; the card area moves down as icons grow.",
+	["长按生效，开始拖拽 %s（%s）"] = "Long-press armed, dragging %s (%s)",
 }
 
 local order = {}

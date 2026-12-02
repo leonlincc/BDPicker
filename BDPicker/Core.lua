@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.31"
+P.VERSION = "2.16.32"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -3206,21 +3206,23 @@ local function StripTips(entry, idx)
 		if P.BanishMark(nm) then
 			table.insert(lines, { "本局已放逐：这手牌里它被主动放逐掉了", 1, 0.3, 0.3 })
 		elseif owned and P.NameAtCap(nm, "spell") then
-			table.insert(lines, { "规则限定：已到上限，本局不再自动选择", 1, 0.82, 0.15 })
+			local why = P.CapReason(nm, "spell")
+			table.insert(lines, { why and string.format("规则限定：已到上限（%s），本局不再自动选择", why)
+				or "规则限定：已到上限，本局不再自动选择", 1, 0.82, 0.15 })
 		end
 		if P.WithSpellFacts then P.WithSpellFacts(lines, nm) end
 		return lines
 	end
 	local g = StripWorn(nm)
 	local slot = SLOT_CN[entry.cat] or entry.cat
-	local lvl = g and tonumber(g.amount) or nil
+	local lvl = tonumber(g and g.amount) or nil
 	local state
 	if not g then
 		state = "未获得"
-	elseif lvl then
-		state = string.format("%d级", lvl)
 	else
-		state = "已佩戴"
+		lvl = lvl or 1
+		if lvl < 1 then lvl = 1 end
+		state = string.format("获得 %d 次", lvl)
 	end
 	table.insert(lines, { string.format("%s（%s · %s）", nm, slot, state), 1, 1, 1 })
 	local eff = EffectsLine(LegendRow(nm))
@@ -3248,7 +3250,9 @@ local function StripTips(entry, idx)
 	if P.BanishMark(nm) then
 		table.insert(lines, { "本局已放逐：这手牌里它被主动放逐掉了", 1, 0.3, 0.3 })
 	elseif g and P.NameAtCap(nm, "item") then
-		table.insert(lines, { "规则限定：已到上限，本局不再自动选择", 1, 0.82, 0.15 })
+		local why = P.CapReason(nm, "item")
+		table.insert(lines, { why and string.format("规则限定：已到上限（%s），本局不再自动选择", why)
+			or "规则限定：已到上限，本局不再自动选择", 1, 0.82, 0.15 })
 	end
 	return lines
 end
@@ -3371,8 +3375,9 @@ function P.RefreshStrip()
 				showLv, lvText = true, string.format("%d", tonumber(P.SpellRank(e.name)) or 1)
 			elseif owned then
 				local g = StripWorn(e.name)
-				local amt = g and tonumber(g.amount)
-				if amt and amt > 0 then showLv, lvText = true, string.format("%d", amt) end
+				local amt = tonumber(g and g.amount) or 1
+				if amt < 1 then amt = 1 end
+				showLv, lvText = true, string.format("%d", amt)
 			end
 			if showLv then
 				b.lvl:SetText(lvText)
@@ -3388,32 +3393,42 @@ function P.RefreshStrip()
 	for i = math.min(#order, maxN) + 1, #stripBtns do stripBtns[i]:Hide() end
 end
 
-function P.NameAtCap(name, kind)
-	if not name then return false end
+function P.CapReason(name, kind)
+	if not name then return nil end
 	if kind == "spell" then
 		local maxRank = P.CapOf(name, "rank")
 		local rank = tonumber(P.SpellRank(name)) or 0
-		if maxRank and rank >= maxRank then return true end
+		if maxRank and rank >= maxRank then
+			return string.format("等级上限 %d 级", maxRank)
+		end
 		local acc = BDPickerDB and BDPickerDB.acc and BDPickerDB.acc[name]
 		if type(acc) == "table" then
 			for _, f in ipairs(P.CAP_FIELDS or {}) do
 				if f.k ~= "rank" then
 					local cap = P.CapOf(name, f.k)
 					local cur = tonumber(acc[f.k]) or 0
-					if cap and cur >= cap then return true end
+					if cap and cur >= cap then
+						return string.format("%s上限 %s%s", f.label or f.k, fmtNum(cap), f.unit or "")
+					end
 				end
 			end
 		end
-		return false
+		return nil
 	end
 	for _, f in ipairs(P.ITEM_CAP_FIELDS or {}) do
 		local cap = P.CapOf(name, f.k)
 		if cap then
 			local cur = f.stat and P.RuneStat and P.RuneStat(f.stat) or nil
-			if tonumber(cur) and tonumber(cur) >= cap then return true end
+			if tonumber(cur) and tonumber(cur) >= cap then
+				return string.format("%s上限 %s%s", f.label or f.k, fmtNum(cap), f.unit or "")
+			end
 		end
 	end
-	return false
+	return nil
+end
+
+function P.NameAtCap(name, kind)
+	return P.CapReason(name, kind) ~= nil
 end
 
 function P.StripTipLines(i)

@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.42"
+P.VERSION = "2.16.43"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -1654,9 +1654,19 @@ function P.RuleDisplayName(r)
 	return tostring(r.name or "")
 end
 
+function P.ItemPickKey(name, lspell)
+	if lspell and lspell ~= "" then return "item:" .. tostring(lspell) end
+	local okE, e = pcall(P.ItemEntry, tostring(name or ""))
+	if okE and e and e.spell then return "item:" .. tostring(e.spell) end
+	return "item:" .. tostring(name or "")
+end
+
 function P.RuleId(r)
 	if type(r) ~= "table" then return "" end
-	return (r.kind or "spell") .. ":" .. tostring(r.lspell or r.name or "")
+	if (r.kind or "spell") == "spell" then
+		return "spell:" .. tostring(r.name or "")
+	end
+	return P.ItemPickKey(P.RuleDisplayName(r), r.lspell)
 end
 
 function P.SetRuleLast(i, on)
@@ -1708,7 +1718,7 @@ function P.NotePicked(card)
 	local st0 = P.State
 	if type(st0) == "table" and st0.itemCountedCard == card then return end
 	if type(db.pickCount) ~= "table" then db.pickCount = {} end
-	local id = "item:" .. tostring(card._lspell or card._cname or card._name or "")
+	local id = P.ItemPickKey(card._cname or card._name, card._lspell)
 	db.pickCount[id] = (tonumber(db.pickCount[id]) or 0) + 1
 	local st = P.State
 	if type(st) == "table" then

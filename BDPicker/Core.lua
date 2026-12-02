@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.11"
+P.VERSION = "2.16.12"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2355,13 +2355,168 @@ P.ApplyFont = ApplyFont
 
 local PANEL_W = 376
 local TITLE_Y = -6
-local CARD_Y = -30
+local CARD_Y = -74
 local ROW_H = 36
 local MAX_ROW_H = 46
 local MIN_ROW_H = 16
 local BAR_H = 18
+local STRIP_ICON = 18
+local STRIP_GAP = 2
+local STRIP_ROW_GAP = 4
 
 local PROTECT_H = -CARD_Y + 4 * MIN_ROW_H + BAR_H
+
+local strip = CreateFrame("Frame", "BDPickerStrip", panel)
+strip:SetPoint("TOPLEFT", panel, "TOPLEFT", 6, TITLE_Y - 16)
+strip:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -6, TITLE_Y - 16)
+strip:SetHeight((STRIP_ICON + STRIP_ROW_GAP) * 2)
+panel._strip = strip
+local stripBtns = {}
+local SLOT_CN = { ring = "戒指", trinket = "饰品", amulet = "护符" }
+
+local function StripWorn(name)
+	local gear = _G.AZS_GEAR
+	if type(gear) ~= "table" then return nil end
+	for _, g in ipairs(gear) do
+		if type(g) == "table" and g.name and P.SameItem(g.name, name) then return g end
+	end
+	return nil
+end
+
+local function LegendRow(name)
+	local e = P.ItemEntry(name)
+	local spell = e and e.spell
+	if not spell then return nil end
+	local rows = ASAdvisorResolvedLegends
+	if type(rows) ~= "table" then return nil end
+	for _, row in ipairs(rows) do
+		if type(row) == "table" and row.spell == spell then return row end
+	end
+	return nil
+end
+
+local function EffectsLine(row)
+	if not row then return nil end
+	local parts = {}
+	for _, ef in ipairs(row.effects or {}) do
+		if type(ef) == "table" then
+			if ef.targets then parts[#parts + 1] = "目标+" .. tostring(ef.targets) end
+			if ef.area then parts[#parts + 1] = string.format("范围+%d%%", math.floor(ef.area * 100 + 0.5)) end
+			if ef.damage then parts[#parts + 1] = string.format("伤害+%d%%", math.floor(ef.damage * 100 + 0.5)) end
+			if ef.burn and ef.burn.share then
+				parts[#parts + 1] = string.format("点燃+%d%%", math.floor(ef.burn.share * 100 + 0.5))
+			end
+			if ef.stun and ef.stun.secs then parts[#parts + 1] = "眩晕 " .. fmtNum(ef.stun.secs) .. "s" end
+			if ef.weaken then parts[#parts + 1] = string.format("削弱+%d%%", math.floor(ef.weaken * 100 + 0.5)) end
+			if ef.reset then parts[#parts + 1] = "重置冷却" end
+		elseif type(ef) == "string" then
+			parts[#parts + 1] = ef
+		end
+	end
+	if #parts == 0 then return nil end
+	local s = "初始（图鉴基础）：" .. table.concat(parts, " · ")
+	if row.growth then s = s .. string.format(" · 每级 +%d%%", math.floor(row.growth * 100 + 0.5)) end
+	return s
+end
+
+local function StripTips(entry, idx)
+	local lines = {}
+	local nm = tostring(entry.name)
+	if entry.kind == "spell" then
+		local _, s = P.SpellKeyOf(nm)
+		table.insert(lines, { string.format("%s（%s）", nm, s and "已获得" or ("未获得 · 构筑第 " .. idx .. " 位")), 1, 1, 1 })
+		if s and tonumber(s.rank) then
+			table.insert(lines, { string.format("当前数值：%d 级", tonumber(s.rank) or 0), 0.55, 0.82, 0.14 })
+		end
+		if P.WithSpellFacts then P.WithSpellFacts(lines, nm) end
+		return lines
+	end
+	local g = StripWorn(nm)
+	table.insert(lines, { string.format("%s（%s）", nm, g and "已佩戴" or ("未获得 · 构筑第 " .. idx .. " 位")), 1, 1, 1 })
+	table.insert(lines, { (SLOT_CN[entry.cat] or entry.cat) ..
+		(g and (g.slot == "amulet" and string.format(" · 第 %d 级", tonumber(g.amount) or 1) or " · 已装备") or ""),
+		0.65, 0.65, 0.65 })
+	local eff = EffectsLine(LegendRow(nm))
+	if eff then
+		table.insert(lines, { eff, 0.84, 0.74, 0.51 })
+	else
+		table.insert(lines, { "初始：这件没有静态数值表（游戏只给当前效果文本）", 0.55, 0.55, 0.55 })
+	end
+	if g and g.text and g.text ~= "" then
+		table.insert(lines, { "当前：" .. string.gsub(tostring(g.text), " · ", " / "), 0.55, 0.85, 1 })
+	else
+		table.insert(lines, { "当前：这一局还没拿到", 0.55, 0.55, 0.55 })
+	end
+	return lines
+end
+
+local function StripBtn(i)
+	local b = stripBtns[i]
+	if b then return b end
+	b = CreateFrame("Frame", nil, strip)
+	b:SetWidth(STRIP_ICON)
+	b:SetHeight(STRIP_ICON)
+	b:EnableMouse(true)
+	b.icon = b:CreateTexture(nil, "ARTWORK")
+	b.icon:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
+	b.icon:SetWidth(STRIP_ICON)
+	b.icon:SetHeight(STRIP_ICON)
+	b:SetScript("OnEnter", function(self)
+		if not self._entry then return end
+		P.TipShow(self, StripTips(self._entry, self._idx))
+	end)
+	b:SetScript("OnLeave", function() P.TipHide() end)
+	stripBtns[i] = b
+	return b
+end
+
+function P.RefreshStrip()
+	if not strip then return end
+	if not BDPickerDB or not BDPickerDB.show or (panel and panel._collapsed) then strip:Hide(); return end
+	local order = {}
+	for _, cat in ipairs({ "spell", "ring", "trinket", "amulet" }) do
+		local kind = (cat == "spell") and "spell" or "item"
+		for _, nm in ipairs(P.FocusList(cat) or {}) do
+			order[#order + 1] = { cat = cat, kind = kind, name = nm }
+		end
+	end
+	if #order == 0 then strip:Hide(); return end
+	local w = ((panel and panel:GetWidth()) or PANEL_W) - 14
+	local per = math.floor((w + STRIP_GAP) / (STRIP_ICON + STRIP_GAP))
+	if per < 1 then per = 1 end
+	local maxN = per * 2
+	strip:SetHeight((STRIP_ICON + STRIP_ROW_GAP) * 2)
+	strip:Show()
+	for i, e in ipairs(order) do
+		if i > maxN then break end
+		local b = StripBtn(i)
+		local col = math.floor((i - 1) / per)
+		local k = (i - 1) % per
+		b:ClearAllPoints()
+		b:SetPoint("TOPLEFT", strip, "TOPLEFT", k * (STRIP_ICON + STRIP_GAP), -(col * (STRIP_ICON + STRIP_ROW_GAP)))
+		b._entry, b._idx = e, i
+		local ie = P.ItemEntry(e.name)
+		local icon = (ie and ie.icon) or P.IconFor(e.kind, e.name)
+		b.icon:SetTexture(P.IconPath(icon))
+		local owned
+		if e.kind == "spell" then
+			owned = (P.SpellKeyOf(e.name) ~= nil)
+		else
+			owned = (StripWorn(e.name) ~= nil)
+		end
+		b._owned = owned
+		if owned then
+			b.icon:SetVertexColor(1, 1, 1)
+			b.icon:SetAlpha(1)
+		else
+			b.icon:SetVertexColor(0.42, 0.42, 0.42)
+			b.icon:SetAlpha(0.55)
+		end
+		b:Show()
+	end
+	for i = math.min(#order, maxN) + 1, #stripBtns do stripBtns[i]:Hide() end
+end
+
 
 local function ToTopLeft(pt, x, y, w, h, s)
 	pt = pt or "BOTTOMLEFT"
@@ -2796,6 +2951,7 @@ function P.RefreshPanel()
 	local isItem = state.kind == "jewel"
 	local modeText = isItem and "物品" or (state.kind and "技能" or "待命")
 	title:SetText("|cff00ff88BD Picker|r |cff8d8878" .. modeText .. "|r")
+	if P.RefreshStrip then pcall(P.RefreshStrip) end
 
 	for _, chip in ipairs(chips) do
 		local on = BDPickerDB[chip._key]
@@ -2810,6 +2966,7 @@ function P.RefreshPanel()
 		footer:Hide()
 		for i = 1, #rows do rows[i]:Hide() end
 		if panel._gear then panel._gear:Hide() end
+		if panel._strip then panel._strip:Hide() end
 		if panel._grip then panel._grip:Hide() end
 		return
 	end
@@ -3185,6 +3342,8 @@ function P.NoteRunTick()
 	end
 	if newRun then
 		BDPickerDB.acc = {}
+		BDPickerDB.bdWarned = nil
+		BDPickerDB.bdWarnedItem = nil
 		state.runT = t or 0
 		P.Log("新的一局：属性统计清零")
 		if P.ResetPickCount then pcall(P.ResetPickCount) end
@@ -3230,8 +3389,30 @@ local function WarnButton(parent, w, label, onClick)
 	return b
 end
 
-function P.ShowBDWarn()
-	if bdWarnFrame then bdWarnFrame:Show(); return bdWarnFrame end
+function P.WarnFlag(kind)
+	return (kind == "item" or kind == "jewel") and "bdWarnedItem" or "bdWarned"
+end
+
+function P.IsBDWarned(kind)
+	return BDPickerDB and BDPickerDB[P.WarnFlag(kind)] and true or false
+end
+
+function P.ShowBDWarn(kind)
+	kind = (kind == "item" or kind == "jewel") and "item" or "spell"
+	if bdWarnFrame then
+		bdWarnFrame._kind = kind
+		if bdWarnFrame.body then
+			bdWarnFrame.body:SetText(kind == "item"
+				and ("现在还没有任何物品优先级规则，自动选装备只能按算法综合评分推荐，不一定是你要的那件。\n"
+					.. "建议先 /bdp config 打开设置窗，在「构筑方案 · 物品」里排好装备的优先级。\n"
+					.. "点下面的按钮后，这一手及之后的自动选装备会继续按算法进行。")
+				or ("现在还没有任何技能优先级规则，自动选技能只能按算法综合评分推荐，不一定是你要的那张。\n"
+					.. "建议先 /bdp config 打开设置窗，在「构筑方案 · 技能」里排好技能的优先级。\n"
+					.. "点下面的按钮后，这一手及之后的自动选技能会继续按算法进行。"))
+		end
+		bdWarnFrame:Show()
+		return bdWarnFrame
+	end
 	local f = CreateFrame("Frame", "BDPickerBDWarn", UIParent)
 	bdWarnFrame = f
 	f:SetWidth(440)
@@ -3262,13 +3443,14 @@ function P.ShowBDWarn()
 	f.body:SetWidth(412)
 	f.body:SetJustifyH("LEFT")
 	f.body:SetJustifyV("TOP")
-	f.body:SetText("现在还没有任何优先级规则，自动选择只能按算法综合评分推荐，不一定是你要的那张。\n"
+	f._kind = kind
+	f.body:SetText("现在还没有任何优先级规则，自动选择只能按算法综合评分推荐。\n"
 		.. "建议先 /bdp config 打开设置窗，在「构筑方案」里排好技能 / 装备的优先级。\n"
 		.. "点下面的按钮后，这一手及之后的自动选择会继续按算法进行。")
 
 	f.ok = WarnButton(f, 170, "知道了，继续按算法选", function()
 		f:Hide()
-		BDPickerDB.bdWarned = true
+		BDPickerDB[P.WarnFlag(f._kind)] = true
 		P.Plan()
 		P.RefreshPanel()
 	end)
@@ -3370,7 +3552,7 @@ function P.Plan(dry)
 		P.Print(string.format("综合评分推荐：%s%s（%s）",
 			tostring(state.cards[pickIdx] and state.cards[pickIdx]._name or "?"),
 			hasRules and "" or "，本类暂无规则",
-			autoNow and (BDPickerDB.bdWarned and "没有规则，按算法自动选" or "没有规则，确认提示后才会自动选")
+			autoNow and (P.IsBDWarned(plan.kind == "jewel" and "item" or "spell") and "没有规则，按算法自动选" or "没有规则，确认提示后才会自动选")
 				or "没有规则命中的卡，不会自动选"))
 	end
 
@@ -3383,12 +3565,14 @@ function P.Plan(dry)
 		end
 	end
 
-	local autoPick = isItem and db.autoItem or db.autoSpell
+	local autoPick = db.autoSpell
+	if isItem then autoPick = db.autoItem end
 	if autoPick and not hasRules and pickIdx and not dry then
 		plan.fallbackAuto = true
-		if not BDPickerDB.bdWarned then
-			P.ShowBDWarn()
-			P.Log("没有规则，先弹 BD 提示（hand=%d）", state.hand)
+		local warnKind = isItem and "item" or "spell"
+		if not P.IsBDWarned(warnKind) then
+			P.ShowBDWarn(warnKind)
+			P.Log("没有%s规则，先弹 BD 提示（hand=%d）", isItem and "物品" or "技能", state.hand)
 			return plan
 		end
 		state.lastAction = "pick"

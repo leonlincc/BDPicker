@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.16"
+P.VERSION = "2.16.17"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -1195,31 +1195,6 @@ end
 function P.InsertRuleAt(kind, name, beforeIdx)
 	if not name or name == "" then return false, "名字是空的" end
 	local rules = BDPickerDB.rules
-	local exist
-	for i = 1, #rules do
-		local r = rules[i]
-		if type(r) == "table" and r.kind == kind and r.name and tostring(r.name) == tostring(name) then
-			exist = i
-			break
-		end
-	end
-	if exist then
-		if not beforeIdx then
-			local last
-			for i = 1, #rules do
-				if type(rules[i]) == "table" and (rules[i].kind or "spell") == kind then last = i end
-			end
-			if last and last ~= exist then
-				local ok2 = P.MoveRuleTo(exist, last + 1)
-				if ok2 then return true, "moved" end
-			end
-			return true, "same"
-		end
-		if beforeIdx == exist then return true, "same" end
-		local ok2, why = P.MoveRuleTo(exist, beforeIdx)
-		if ok2 then return true, "moved" end
-		return false, why or "挪不过去"
-	end
 	local r = { kind = kind, name = name, affix = "不限", rarity = -1, picks = 0 }
 	local okE, e = pcall(P.ItemEntry, name)
 	if okE and e and e.spell then

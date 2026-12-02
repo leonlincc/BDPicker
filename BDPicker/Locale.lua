@@ -226,6 +226,7 @@ local D = {
 	["已起拖：拖到右侧「优先级规则」列表松手 = 加入规则"] = "Dragging: release over the priority rules list to add it",
 	["已起拖：把光标移到右侧「优先级规则」列表再松手"] = "Dragging: move the cursor onto the priority rules list, then release",
 	["已对准优先级列表：松手就加入规则"] = "On the rules list: release to add it as a rule",
+	["已对准优先级列表：松手追加到末尾"] = "On the rules list: release to append it at the end",
 	["已把 %s 加入优先级规则（%s）"] = "Added %s to the priority rules (%s)",
 	["没加上："] = "Could not add: ",
 }

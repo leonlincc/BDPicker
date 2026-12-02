@@ -1324,13 +1324,11 @@ local function RulesDropTarget()
 	if not ruleList then return nil end
 	local now = (GetTime and GetTime() or 0)
 	local hov = S.ruleHover
-	if hov and hov.idx and (now - (hov.at or 0)) < 0.6 then
+	if hov and hov.idx and (now - (hov.at or 0)) < 0.8 then
 		for _, it in ipairs(ruleList.items or {}) do
 			if it and it.idx == hov.idx then return it.idx, true end
 		end
-		return nil, true
 	end
-	if S.ruleHoverAt and (now - S.ruleHoverAt) < 0.6 then return nil, true end
 	local rows = ruleList.rows
 	local firstIdx = math.floor((ruleList.offset or 0) / ROW_H) + 1
 	for i, r in ipairs(rows or {}) do
@@ -1408,11 +1406,20 @@ function S.BuildDragTick(d)
 		if S.RefreshBuilds then S.RefreshBuilds() end
 	end
 
-	local _, over = RulesDropTarget()
-	if not d.done and over then DoDrop(d) end
+	local beforeIdx, over = RulesDropTarget()
+	d.overIdx = beforeIdx
+	d.over = over
 	if S.dragHint and S.dragHint.text then
 		if over then
-			S.dragHint.text:SetText("|cffaaffaa已对准优先级列表：松手就加入规则|r")
+			local n
+			for i, it in ipairs(ruleList.items or {}) do
+				if beforeIdx and it and it.idx == beforeIdx then n = i end
+			end
+			if n then
+				S.dragHint.text:SetText(string.format("|cffaaffaa已对准第 %d 条：松手就插到它前面|r", n))
+			else
+				S.dragHint.text:SetText("|cffaaffaa已对准优先级列表：松手追加到末尾|r")
+			end
 		else
 			S.dragHint.text:SetText("|cffffe0a0已起拖：把光标移到右侧「优先级规则」列表再松手|r")
 		end
@@ -1708,7 +1715,10 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 			if button == "LeftButton" then S.StartRuleDrag(self.idx) end
 		end)
 		row:SetScript("OnMouseUp", function(self, button)
-			if button == "LeftButton" then S.EndRuleDrag() end
+			if button == "LeftButton" then
+				if S.drag and S.drag.active and not S.drag.done then S.FinishBuildDrag(true) end
+				S.EndRuleDrag()
+			end
 		end)
 		row:SetScript("OnEnter", function(self)
 			self.bg:SetTexture(1, 1, 1, 0.2)

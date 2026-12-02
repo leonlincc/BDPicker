@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.39"
+P.VERSION = "2.16.40"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -619,12 +619,30 @@ function P.BDSpellSet(token)
 	return set
 end
 
-function P.BDItemSet()
-	local ok, list = pcall(P.Catalog, "item")
-	if not ok or type(list) ~= "table" then return nil end
+function P.BDClassToken()
+	local db = BDPickerDB
+	local b = db and db.builds and db.builds[db.buildIdx or 1]
+	if type(b) == "table" and type(b.cls) == "string" and b.cls ~= "" then return b.cls end
+	return P.CurrentClassToken()
+end
+
+function P.BDItemSet(token)
+	if type(AZS_GEN) ~= "table" or type(AZS_GEN.spells) ~= "table" then return nil end
+	token = token or P.BDClassToken()
 	local set = {}
-	for _, e in ipairs(list) do
-		if e and e.name then set[tostring(e.name)] = true end
+	local ok, list = pcall(P.ItemEntries, token)
+	if ok and type(list) == "table" then
+		for _, e in ipairs(list) do
+			if e and e.name then set[tostring(e.name)] = true end
+			if e and e.en then set[tostring(e.en)] = true end
+			if e and e.spell then set[P.LegendName(e)] = true end
+		end
+	end
+	local okC, cat = pcall(P.Catalog, "item")
+	if okC and type(cat) == "table" then
+		for _, e in ipairs(cat) do
+			if e and e.name then set[tostring(e.name)] = true end
+		end
 	end
 	if next(set) == nil then return nil end
 	return set
@@ -638,7 +656,7 @@ function P.SanitizeBD()
 	if type(gen) ~= "table" or type(gen.spells) ~= "table" then itemSet = nil end
 	local removedS, removedI = 0, 0
 
-	local function prune(list, kind, spellSet)
+	local function prune(list, kind, spellSet, items, token)
 		if type(list) ~= "table" then return end
 		local i = #list
 		while i >= 1 do
@@ -647,7 +665,7 @@ function P.SanitizeBD()
 			if kind == "spell" then
 				bad = (spellSet ~= nil) and (not spellSet[nm])
 			else
-				bad = (itemSet ~= nil) and (not itemSet[nm]) and (not P.ItemKnown(nm))
+				bad = (items ~= nil) and (not items[nm]) and (not P.ItemKnown(nm, token))
 			end
 			if bad then
 				table.remove(list, i)
@@ -657,7 +675,7 @@ function P.SanitizeBD()
 		end
 	end
 
-	local function pruneRules(list, spellSet)
+	local function pruneRules(list, spellSet, items, token)
 		if type(list) ~= "table" then return end
 		local i = #list
 		while i >= 1 do
@@ -668,7 +686,7 @@ function P.SanitizeBD()
 				if (r.kind or "spell") == "spell" then
 					bad = (spellSet ~= nil) and (not spellSet[nm])
 				else
-					bad = (itemSet ~= nil) and (not itemSet[nm]) and (not P.ItemKnown(nm))
+					bad = (items ~= nil) and (not items[nm]) and (not P.ItemKnown(nm, token))
 				end
 				if bad then
 					table.remove(list, i)
@@ -682,10 +700,11 @@ function P.SanitizeBD()
 	local function clean(root, cls)
 		if type(root) ~= "table" then return end
 		local spellSet = cls and P.BDSpellSet(cls) or nil
+		local itemSetCls = cls and P.BDItemSet(cls) or nil
 		for _, cat in ipairs(P.EXPORT_CATS) do
-			prune(root.focus and root.focus[cat], (cat == "spell") and "spell" or "item", spellSet)
+			prune(root.focus and root.focus[cat], (cat == "spell") and "spell" or "item", spellSet, itemSetCls, cls)
 		end
-		pruneRules(root.rules, spellSet)
+		pruneRules(root.rules, spellSet, itemSetCls, cls)
 	end
 
 	for _, b in ipairs(db.builds or {}) do
@@ -696,12 +715,13 @@ function P.SanitizeBD()
 	local spellSetLive = P.BDSpellSet(curToken)
 	if not (curB and curB.focus == db.focus) then
 		if type(db.focus) == "table" then
+			local itemSetLive = P.BDItemSet(curToken)
 			for _, cat in ipairs(P.EXPORT_CATS) do
-				prune(db.focus[cat], (cat == "spell") and "spell" or "item", spellSetLive)
+				prune(db.focus[cat], (cat == "spell") and "spell" or "item", spellSetLive, itemSetLive, curToken)
 			end
 		end
 	end
-	if not (curB and curB.rules == db.rules) then pruneRules(db.rules, spellSetLive) end
+	if not (curB and curB.rules == db.rules) then pruneRules(db.rules, spellSetLive, P.BDItemSet(curToken), curToken) end
 
 	local rS, rI = removedS, removedI
 	if rS > 0 or rI > 0 then
@@ -1113,6 +1133,25 @@ function P.LegendName(entry)
 	return tostring(base) .. ":" .. tostring(zh)
 end
 
+local function SpellOwners()
+	local map = {}
+	local groups = AZS_GEN and AZS_GEN.spells
+	if type(groups) ~= "table" then return map end
+	for tk, list in pairs(groups) do
+		local up = string.upper(tostring(tk))
+		for _, sp in ipairs(list or {}) do
+			local k = sp and sp.key
+			if k then
+				if not map[k] then map[k] = {} end
+				local owners = map[k]
+				owners[#owners + 1] = { token = tk, up = up }
+			end
+		end
+	end
+	return map
+end
+P.SpellOwners = SpellOwners
+
 local function ClassSpellSet(token)
 	local set = {}
 	local list = token and AZS_GEN and AZS_GEN.spells and AZS_GEN.spells[token]
@@ -1129,7 +1168,7 @@ function P.ClassHasSpell(spellKey, token)
 end
 
 function P.BuildItemIndex(token)
-	token = token or P.CurrentClassToken()
+	token = token or P.BDClassToken()
 	if itemIndex and itemToken == token then return itemIndex end
 	itemToken = token
 	itemIndex, legendByZh, legendBySpell, itemOrder = {}, {}, {}, {}
@@ -1161,8 +1200,17 @@ function P.BuildItemIndex(token)
 	end
 
 	local spells = ClassSpellSet(token)
+	local owners = SpellOwners()
+	local myUp = string.upper(tostring(token or ""))
 	for _, row in ipairs(P.LEGEND_AMULETS or {}) do
-		if spells[row.spell] then
+		local own = owners[row.spell]
+		local mine = false
+		if own and #own > 0 and token and token ~= "" then
+			for _, o in ipairs(own) do
+				if o.token == token or o.up == myUp then mine = true; break end
+			end
+		end
+		if mine and spells[row.spell] then
 			local e = { slot = "amulet", en = row.en, icon = row.icon, spell = row.spell }
 			local nm = P.LegendName(e)
 			itemIndex[nm] = e
@@ -1199,14 +1247,15 @@ function P.ItemEntry(name)
 	return nil
 end
 
-function P.ItemKnown(name)
+function P.ItemKnown(name, token)
 	if not name or name == "" then return false end
+	token = token or P.BDClassToken()
 	local ok, e = pcall(P.ItemEntry, name)
 	if ok and e then return true end
 	local _, suffix = string.match(name, "^(.+)[:：](.+)$")
 	if suffix then
 		local key = P.SpellKeyByName and P.SpellKeyByName(suffix)
-		if key and P.ClassHasSpell(key, P.CurrentClassToken()) then return true end
+		if key and P.ClassHasSpell(key, token) then return true end
 	end
 	return false
 end
@@ -1229,8 +1278,8 @@ function P.LearnLegendBase(spellKey, realName)
 	itemIndex, itemToken = nil, nil
 end
 
-function P.ItemEntries()
-	P.BuildItemIndex()
+function P.ItemEntries(token)
+	P.BuildItemIndex(token)
 	local out = {}
 	for i = 1, #itemOrder do out[i] = itemOrder[i] end
 	return out

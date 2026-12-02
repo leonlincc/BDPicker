@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.32"
+P.VERSION = "2.16.33"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -1604,12 +1604,38 @@ function P.RulePicksUsed(r)
 	return tonumber((BDPickerDB.pickCount or {})[P.RuleId(r)]) or 0
 end
 
+function P.ItemPicks(name)
+	local st = P.State
+	if type(st) ~= "table" or type(st.itemPicks) ~= "table" then return 1 end
+	local n = tonumber(st.itemPicks[tostring(name)])
+	if n and n > 0 then return n end
+	return 1
+end
+
+function P.ResetItemPicks()
+	local st = P.State
+	if type(st) == "table" then st.itemPicks = {} end
+end
+
 function P.NotePicked(card)
 	local db = BDPickerDB
 	if not db or type(card) ~= "table" then return end
+	local st0 = P.State
+	if type(st0) == "table" and st0.itemCountedCard == card then return end
 	if type(db.pickCount) ~= "table" then db.pickCount = {} end
 	local id = "item:" .. tostring(card._lspell or card._cname or card._name or "")
 	db.pickCount[id] = (tonumber(db.pickCount[id]) or 0) + 1
+	local st = P.State
+	if type(st) == "table" then
+		st.itemPicks = st.itemPicks or {}
+		local nm = card._name or card._cname
+		if nm then
+			nm = tostring(nm)
+			st.itemPicks[nm] = (tonumber(st.itemPicks[nm]) or 0) + 1
+		end
+	end
+	if type(st) == "table" then st.itemCountedCard = card end
+	if P.RefreshStrip then pcall(P.RefreshStrip) end
 	P.Log("记一次装备选择：%s", id)
 end
 
@@ -2944,6 +2970,14 @@ function P.SpellKeyByName(name)
 	return nil
 end
 
+function P.Mech()
+	local m = _G.ASAdvisorMechanics
+	if type(m) == "table" and type(m.spells) == "table" then return m end
+	local b = _G.BDPickerMechanics
+	if type(b) == "table" then return b end
+	return nil
+end
+
 function P.SpellFactLines(name)
 	local out = {}
 	local key = P.SpellKeyByName(name)
@@ -2953,7 +2987,8 @@ function P.SpellFactLines(name)
 	rankNow = tonumber(spNow and spNow.rank) or 0
 	if rankNow <= 0 then rankNow = P.SpellRank(name) or (abil and tonumber(abil.rank)) or 0 end
 
-	local mech = ASAdvisorMechanics and ASAdvisorMechanics.spells and ASAdvisorMechanics.spells[key]
+	local m = P.Mech()
+	local mech = m and m.spells and m.spells[key]
 	if mech then
 		local parts = {}
 		if mech.cooldown then parts[#parts + 1] = "冷却 " .. fmtNum(mech.cooldown) .. "s" end
@@ -3161,6 +3196,10 @@ local function LegendRow(name)
 	local spell = e and e.spell
 	if not spell then return nil end
 	local rows = ASAdvisorResolvedLegends
+	if type(rows) ~= "table" then
+		local m = P.Mech()
+		rows = m and m.legends
+	end
 	if type(rows) ~= "table" then return nil end
 	for _, row in ipairs(rows) do
 		if type(row) == "table" and row.spell == spell then return row end
@@ -3192,6 +3231,67 @@ local function EffectsLine(row)
 	return s
 end
 
+local ITEM_STAT_CN = {
+	damage = "伤害", cooldown = "冷却", crit = "暴击", crit_damage = "暴击伤害",
+	max_health = "最大生命", reduction = "减伤", speed = "移速", luck = "幸运",
+	gold = "金币", xp = "经验", regen = "生命回复", pickup = "拾取范围",
+	targets = "目标", area = "范围", thorns = "荆棘", lifesteal = "吸血",
+	splash = "溅射", echo = "回响", ignite = "点燃", explode = "爆炸",
+	jump = "跳跃", kill_heal = "击杀回复", dot_haste = "持续伤害急速",
+	duration = "持续", again = "再触发", share = "占比", secs = "秒",
+}
+
+local function StatText(k, v)
+	local label = ITEM_STAT_CN[k] or tostring(k)
+	v = tonumber(v)
+	if not v then return nil end
+	if v <= 1 then
+		return string.format("%s +%d%%", label, math.floor(v * 100 + 0.5))
+	end
+	return string.format("%s +%s", label, fmtNum(v))
+end
+
+local function ItemMechLine(name)
+	local e = P.ItemEntry(name)
+	local key = e and e.key
+	local m = P.Mech()
+	if not key or not m or type(m.items) ~= "table" then return nil end
+	local row = m.items[key]
+	if type(row) ~= "table" then return nil end
+	local parts = {}
+	local base = tonumber(row.base)
+	if base and base > 0 then
+		local label = ITEM_STAT_CN[row.behavior] or "效果"
+		if base <= 1 then
+			parts[#parts + 1] = string.format("%s +%d%%", label, math.floor(base * 100 + 0.5))
+		else
+			parts[#parts + 1] = string.format("%s +%s", label, fmtNum(base))
+		end
+	end
+	for _, ef in ipairs(row.effects or {}) do
+		local txt
+		if type(ef) == "string" then
+			txt = ITEM_STAT_CN[ef] or ef
+		elseif type(ef) == "table" then
+			if type(ef[1]) == "string" and #ef == 2 then
+				txt = StatText(ef[1], ef[2])
+			else
+				local bits = {}
+				for k, v in pairs(ef) do
+					if type(k) == "string" then
+						local one = StatText(k, v)
+						if one then bits[#bits + 1] = one end
+					end
+				end
+				if #bits > 0 then txt = table.concat(bits, " ") end
+			end
+		end
+		if txt then parts[#parts + 1] = txt end
+	end
+	if #parts == 0 then return nil end
+	return table.concat(parts, " · ")
+end
+
 local function StripTips(entry, idx)
 	local lines = {}
 	local nm = tostring(entry.name)
@@ -3215,17 +3315,19 @@ local function StripTips(entry, idx)
 	end
 	local g = StripWorn(nm)
 	local slot = SLOT_CN[entry.cat] or entry.cat
-	local lvl = tonumber(g and g.amount) or nil
+	local lvl = P.ItemPicks(nm)
 	local state
 	if not g then
 		state = "未获得"
 	else
-		lvl = lvl or 1
-		if lvl < 1 then lvl = 1 end
 		state = string.format("获得 %d 次", lvl)
 	end
 	table.insert(lines, { string.format("%s（%s · %s）", nm, slot, state), 1, 1, 1 })
 	local eff = EffectsLine(LegendRow(nm))
+	if not eff then
+		local mline = ItemMechLine(nm)
+		if mline then eff = "初始（图鉴基础）：" .. mline end
+	end
 	if eff then
 		table.insert(lines, { "基础值：" .. eff, 0.84, 0.74, 0.51 })
 	else
@@ -3374,10 +3476,7 @@ function P.RefreshStrip()
 			if owned and e.kind == "spell" then
 				showLv, lvText = true, string.format("%d", tonumber(P.SpellRank(e.name)) or 1)
 			elseif owned then
-				local g = StripWorn(e.name)
-				local amt = tonumber(g and g.amount) or 1
-				if amt < 1 then amt = 1 end
-				showLv, lvText = true, string.format("%d", amt)
+				showLv, lvText = true, string.format("%d", P.ItemPicks(e.name))
 			end
 			if showLv then
 				b.lvl:SetText(lvText)
@@ -4329,6 +4428,8 @@ function P.NoteRunTick()
 		state.banished = {}
 		state.learned = {}
 		state.knownRank = {}
+		state.itemPicks = {}
+		state.itemCountedCard = nil
 		state.runT = t or 0
 		P.Log("新的一局：属性统计清零")
 		if P.ResetPickCount then pcall(P.ResetPickCount) end
@@ -5133,8 +5234,13 @@ loader:SetScript("OnEvent", function(self, event, name)
 		local origPick = _G.AZS_PickCard
 		_G.AZS_PickCard = function(i)
 			local ok, a, b = pcall(origPick, i)
-			if ok and state.kind == "spell" and state.cards and state.cards[i] then
-				if P.NoteSpellOwned then pcall(P.NoteSpellOwned, state.cards[i]) end
+			if ok and state.cards and state.cards[i] then
+				local card = state.cards[i]
+				if state.kind == "spell" then
+					if P.NoteSpellOwned then pcall(P.NoteSpellOwned, card) end
+				else
+					if P.NotePicked then pcall(P.NotePicked, card) end
+				end
 			end
 			if ok then return a, b end
 		end
@@ -5148,6 +5254,8 @@ loader:SetScript("OnEvent", function(self, event, name)
 		state.banished = {}
 		state.learned = {}
 		state.knownRank = {}
+		state.itemPicks = {}
+		state.itemCountedCard = nil
 		P.RefreshPanel()
 	end)
 	AZS.On("AZSSPELLS", function()

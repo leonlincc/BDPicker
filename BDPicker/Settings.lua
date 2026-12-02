@@ -1177,7 +1177,7 @@ function S.Build()
 	buildHeader:SetJustifyH("LEFT")
 	buildHeader:SetText("构筑 · 技能")
 
-	buildList = MakeScrollList(frame, LEFT_W, 6 * ROW_H, ROW_H, function(row, data, idx)
+	buildList = MakeScrollList(frame, LEFT_W, 196, ROW_H, function(row, data, idx)
 		if not row.icon then
 			row.icon = AttachIcon(row, 18)
 			row.icon:SetPoint("LEFT", row, "LEFT", 4, 0)
@@ -1295,8 +1295,24 @@ local function RectHit(f)
 	return x >= l and x <= r and y <= t and y >= b
 end
 
+local function ChainHit(f)
+	if not f or not GetMouseFocus then return false end
+	local ok, mf = pcall(GetMouseFocus)
+	if not ok or not mf then return false end
+	local guard = 0
+	while mf and guard < 16 do
+		if mf == f then return true end
+		local okp, par = pcall(function() return mf:GetParent() end)
+		if not okp then break end
+		mf = par
+		guard = guard + 1
+	end
+	return false
+end
+
 local function FrameHit(f)
 	if not f then return false end
+	if ChainHit(f) then return true end
 	if MouseIsOver then
 		local ok, v = pcall(MouseIsOver, f)
 		if ok and v then return true end
@@ -1306,6 +1322,15 @@ end
 
 local function RulesDropTarget()
 	if not ruleList then return nil end
+	local now = (GetTime and GetTime() or 0)
+	local hov = S.ruleHover
+	if hov and hov.idx and (now - (hov.at or 0)) < 0.6 then
+		for _, it in ipairs(ruleList.items or {}) do
+			if it and it.idx == hov.idx then return it.idx, true end
+		end
+		return nil, true
+	end
+	if S.ruleHoverAt and (now - S.ruleHoverAt) < 0.6 then return nil, true end
 	local rows = ruleList.rows
 	local firstIdx = math.floor((ruleList.offset or 0) / ROW_H) + 1
 	for i, r in ipairs(rows or {}) do
@@ -1383,7 +1408,15 @@ function S.BuildDragTick(d)
 		if S.RefreshBuilds then S.RefreshBuilds() end
 	end
 
-	if not d.done then DoDrop(d) end
+	local _, over = RulesDropTarget()
+	if not d.done and over then DoDrop(d) end
+	if S.dragHint and S.dragHint.text then
+		if over then
+			S.dragHint.text:SetText("|cffaaffaa已对准优先级列表：松手就加入规则|r")
+		else
+			S.dragHint.text:SetText("|cffffe0a0已起拖：把光标移到右侧「优先级规则」列表再松手|r")
+		end
+	end
 
 	if not d.done and buildList then
 		local rows, firstIdx = buildList.rows, math.floor(buildList.offset / ROW_H) + 1
@@ -1656,6 +1689,21 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 		row.down:SetScript("OnClick", function() ClosePopup(); P.MoveRule(row.idx, 1) end)
 		row.del:SetScript("OnClick", function() ClosePopup(); P.RemoveRule(row.idx) end)
 
+		local function markHover(btn, owner)
+			if not btn then return end
+			local fn = function()
+				S.ruleHover = { idx = owner, at = (GetTime and GetTime() or 0) }
+			end
+			if btn.HookScript then btn:HookScript("OnEnter", fn) else btn:SetScript("OnEnter", fn) end
+		end
+		markHover(row.rarityBtn, ridx)
+		markHover(row.affixBtn, ridx)
+		markHover(row.up, ridx)
+		markHover(row.down, ridx)
+		markHover(row.del, ridx)
+		markHover(row.picksBtn, ridx)
+		markHover(row.copyBtn, ridx)
+
 		row:SetScript("OnMouseDown", function(self, button)
 			if button == "LeftButton" then S.StartRuleDrag(self.idx) end
 		end)
@@ -1664,6 +1712,7 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 		end)
 		row:SetScript("OnEnter", function(self)
 			self.bg:SetTexture(1, 1, 1, 0.2)
+			S.ruleHover = { idx = ridx, at = (GetTime and GetTime() or 0) }
 			local lines = {}
 			table.insert(lines, { string.format("第 %d 优先级：%s", idx, P.RuleText(rule)), 1, 1, 1 })
 			table.insert(lines, { "卡片同时满足「名字 + 稀有度（可不限）+ 词条（可不限）」时按这条加分。", 0.75, 0.75, 0.75 })
@@ -1672,11 +1721,15 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 		end)
 		row:SetScript("OnLeave", function(self)
 			self.bg:SetTexture(1, 1, 1, row._hot and 0.13 or 0.05)
+			if S.ruleHover and S.ruleHover.idx == ridx then S.ruleHover = nil end
 			P.TipHide()
 		end)
 		row:Show()
 	end)
 	ruleList.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", RIGHT_X, -116)
+	ruleList.scroll:SetScript("OnEnter", function()
+		S.ruleHoverAt = (GetTime and GetTime() or 0)
+	end)
 
 	bdInfo = frame:CreateFontString(nil, "OVERLAY")
 	P.ApplyFont(bdInfo, 10)

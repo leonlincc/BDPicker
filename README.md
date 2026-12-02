@@ -7,7 +7,7 @@ BDPicker 读取游戏自己下发的 `AZSCARDS` 报文，按你自己设的优�
 
 > 非官方插件，与游戏开发方无关。使用风险自负。
 
-当前版本 **v2.16.9**。安装包见 [Releases](https://github.com/leonlincc/BDPicker/releases)。
+当前版本 **v2.16.10**。安装包见 [Releases](https://github.com/leonlincc/BDPicker/releases)。
 
 ## 功能
 
@@ -84,7 +84,7 @@ auto-pick, auto-reroll, auto-skip and auto-banish for you.
 
 > Unofficial fan-made addon. Not affiliated with the game's developer. Use at your own risk.
 
-Current version **v2.16.9**. Installer: [Releases](https://github.com/leonlincc/BDPicker/releases).
+Current version **v2.16.10**. Installer: [Releases](https://github.com/leonlincc/BDPicker/releases).
 
 ## Features
 

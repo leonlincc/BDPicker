@@ -540,7 +540,12 @@ function S.OpenCaps(cat, name)
 		if acc then
 			for _, f in ipairs(P.CAP_FIELDS) do
 				if acc[f.k] then
-					table.insert(parts, string.format("%s %d%%", f.label, math.floor(acc[f.k] + 0.5)))
+					local val = math.floor(acc[f.k] + 0.5)
+				if f.k == "absorb" then
+					table.insert(parts, string.format("吸收 %d%%（技能描述值）", val))
+				else
+					table.insert(parts, string.format("%s %d%%", f.label, val))
+				end
 				end
 			end
 		end

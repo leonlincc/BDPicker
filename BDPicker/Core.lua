@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.9"
+P.VERSION = "2.16.10"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -1342,6 +1342,10 @@ function P.OnDBChanged()
 	end
 	for _, fn in ipairs(P.refreshers) do if fn then pcall(fn) end end
 	if P.RefreshPanel then pcall(P.RefreshPanel) end
+	if P.Rescore then
+		pcall(P.Rescore)
+		if P.Plan then pcall(P.Plan) end
+	end
 end
 
 P.log = {}
@@ -2035,14 +2039,41 @@ function P.CardCapReason(kind, card)
 		local cap = key and P.CapOf(name, key)
 		if cap then
 			local cur = tonumber(acc[key]) or 0
-			if cur + (tonumber(l.n) or 0) > cap then
+			local n = tonumber(l.n) or 0
+			if key == "absorb" then
+				local tipV = P.SpellAbsorb and P.SpellAbsorb(card.spell)
+				if tipV then n, cur = tipV, tipV end
+				local nv = (cur > n) and cur or n
+				if nv > cap then
+					return string.format("吸收 %d%% 超上限 %d%%", nv, cap)
+				end
+			elseif cur + n > cap then
 				return string.format("%s 累计 %d%% + %d%% 超上限 %d%%",
-					(P.LINE_CN[l.code] or l.code), cur, l.n, cap)
+					(P.LINE_CN[l.code] or l.code), cur, n, cap)
 			end
 		end
 	end
 	return nil
 end
+
+local function AbsorbFromTip(spell)
+	if not spell then return nil end
+	local id = tonumber(spell)
+	if not id then return nil end
+	local tips, spells = AZS_SPELLTIPS, AZS_SPELLS
+	if type(tips) ~= "table" or type(spells) ~= "table" then return nil end
+	local key
+	for i = 1, #spells do
+		local s = spells[i]
+		if s and tonumber(s.spell) == id then key = s.key; break end
+	end
+	if not key then return nil end
+	local text = tips[key]
+	if type(text) ~= "string" or text == "" then return nil end
+	local v = string.match(text, "(%d+)%%")
+	return tonumber(v)
+end
+P.SpellAbsorb = AbsorbFromTip
 
 function P.Accumulate(card)
 	if not card or not (card._cname or card._name) then return end
@@ -2051,7 +2082,20 @@ function P.Accumulate(card)
 	if not acc then acc = {}; BDPickerDB.acc[nm] = acc end
 	for _, l in ipairs(card._lines or {}) do
 		local key = P.CAP_BY_CODE[l.code]
-		if key then acc[key] = (acc[key] or 0) + (tonumber(l.n) or 0) end
+		if key then
+			local n = tonumber(l.n) or 0
+			if key == "absorb" then
+				local tipV = P.SpellAbsorb and P.SpellAbsorb(card.spell)
+				if tipV then
+					n = tipV
+					acc[key] = n
+				elseif (acc[key] or 0) < n then
+					acc[key] = n
+				end
+			else
+				acc[key] = (acc[key] or 0) + n
+			end
+		end
 	end
 end
 

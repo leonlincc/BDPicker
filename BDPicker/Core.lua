@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.25"
+P.VERSION = "2.16.26"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2665,6 +2665,44 @@ function P.MarkBanished(name)
 	st.banished[tostring(name)] = true
 end
 
+function P.SyncOwnedSpells()
+	local st = P.State
+	if type(st) ~= "table" then return 0 end
+	st.learned = st.learned or {}
+	st.knownRank = st.knownRank or {}
+	local n = 0
+	local list = _G.AZS_SPELLS
+	if type(list) == "table" then
+		for _, sp in ipairs(list) do
+			if type(sp) == "table" then
+				local nm = (AZS_SpellName and sp.key and AZS_SpellName(sp.key)) or sp.name or sp.key
+				if nm and nm ~= "" then
+					st.learned[nm] = true
+					local r = tonumber(sp.rank) or 0
+					if r >= 1 and r > (st.knownRank[nm] or 0) then st.knownRank[nm] = r end
+					n = n + 1
+				end
+			end
+		end
+	end
+	local abil = _G.AZS_ABILITIES
+	if type(abil) == "table" then
+		for _, a in ipairs(abil) do
+			if type(a) == "table" and (tonumber(a.rank) or 0) >= 1 then
+				local nm = (AZS_SpellName and a.key and AZS_SpellName(a.key)) or a.name or a.key
+				if nm and nm ~= "" then
+					st.learned[nm] = true
+					local r = tonumber(a.rank) or 0
+					if r >= 1 and r > (st.knownRank[nm] or 0) then st.knownRank[nm] = r end
+					n = n + 1
+				end
+			end
+		end
+	end
+	if n > 0 and P.RefreshStrip then pcall(P.RefreshStrip) end
+	return n
+end
+
 function P.SpellRank(name)
 	if not name or name == "" then return nil end
 	local abil = _G.AZS_ABILITIES
@@ -4743,6 +4781,7 @@ classWatch:RegisterEvent("PLAYER_ENTERING_WORLD")
 classWatch:SetScript("OnEvent", function()
 	if P.SyncClass then pcall(P.SyncClass) end
 	if P.SanitizeBD then pcall(P.SanitizeBD) end
+	if P.SyncOwnedSpells then pcall(P.SyncOwnedSpells) end
 	if P.Settings and P.Settings.RefreshBuilds then pcall(P.Settings.RefreshBuilds) end
 end)
 
@@ -4755,6 +4794,7 @@ loader:SetScript("OnEvent", function(self, event, name)
 
 	P.SyncClass()
 	if P.SanitizeBD then pcall(P.SanitizeBD) end
+	if P.SyncOwnedSpells then pcall(P.SyncOwnedSpells) end
 	P.EnsureRulesInBuild()
 	BuildUI()
 	if P.BuildSettings then P.BuildSettings() end
@@ -4782,6 +4822,7 @@ loader:SetScript("OnEvent", function(self, event, name)
 		P.RefreshPanel()
 	end)
 	AZS.On("AZSSPELLS", function()
+		if P.SyncOwnedSpells then pcall(P.SyncOwnedSpells) end
 		if #state.cards > 0 then P.RefreshPanel() end
 
 		if P.Settings and P.Settings.RefreshRun then pcall(P.Settings.RefreshRun) end

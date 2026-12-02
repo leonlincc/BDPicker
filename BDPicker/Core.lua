@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.47"
+P.VERSION = "2.16.50"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -1554,10 +1554,29 @@ function P.CleanStoredNames()
 			i = i - 1
 		end
 	end
+	local function dedupeList(list, cat)
+		if type(list) ~= "table" then return end
+		local keep, seen = {}, {}
+		for _, nm in ipairs(list) do
+			local cid = (cat == "spell") and ("S:" .. tostring(nm)) or P.CanonId(nm)
+			if not seen[cid] then
+				seen[cid] = true
+				keep[#keep + 1] = nm
+			end
+		end
+		if #keep == #list then return end
+		n = n + (#list - #keep)
+		for i = #list, 1, -1 do list[i] = nil end
+		for i = 1, #keep do list[i] = keep[i] end
+	end
+
 	local function cleanRoot(root)
 		if type(root) ~= "table" then return end
 		if type(root.focus) == "table" then
-			for _, cat in ipairs(P.EXPORT_CATS) do cleanList(root.focus[cat]) end
+			for _, cat in ipairs(P.EXPORT_CATS) do
+				cleanList(root.focus[cat])
+				dedupeList(root.focus[cat], cat)
+			end
 		end
 		if type(root.rules) == "table" then
 			local i = #root.rules
@@ -1573,15 +1592,24 @@ function P.CleanStoredNames()
 	end
 	cleanRoot(db)
 	if type(db.runSet) == "table" then
-		for _, cat in ipairs(P.EXPORT_CATS) do cleanList(db.runSet[cat]) end
+		for _, cat in ipairs(P.EXPORT_CATS) do
+			cleanList(db.runSet[cat])
+			dedupeList(db.runSet[cat], cat)
+		end
 	end
 	if type(db.offSet) == "table" then
-		for _, cat in ipairs(P.EXPORT_CATS) do cleanList(db.offSet[cat]) end
+		for _, cat in ipairs(P.EXPORT_CATS) do
+			cleanList(db.offSet[cat])
+			dedupeList(db.offSet[cat], cat)
+		end
 	end
 	for _, b in ipairs(db.builds or {}) do
 		if type(b) == "table" and b.focus ~= db.focus then
 			if type(b.focus) == "table" then
-				for _, cat in ipairs(P.EXPORT_CATS) do cleanList(b.focus[cat]) end
+				for _, cat in ipairs(P.EXPORT_CATS) do
+					cleanList(b.focus[cat])
+					dedupeList(b.focus[cat], cat)
+				end
 			end
 		end
 		if type(b) == "table" and b.rules ~= db.rules and type(b.rules) == "table" then
@@ -1738,9 +1766,16 @@ local function OffList(cat)
 end
 P.FocusList, P.RunSetList, P.OffList = FocusList, RunSetList, OffList
 
-local function ListRemove(list, name)
+local function ItemCid(cat, name)
+	if (cat or "spell") == "spell" then return "S:" .. tostring(name) end
+	return P.CanonId(name)
+end
+P.ItemCid = ItemCid
+
+local function ListRemove(list, name, cat)
+	local cid = ItemCid(cat, name)
 	for i, v in ipairs(list) do
-		if v == name then
+		if v == name or ItemCid(cat, v) == cid then
 			table.remove(list, i)
 			return true
 		end
@@ -1748,8 +1783,9 @@ local function ListRemove(list, name)
 	return false
 end
 
-local function ListAdd(list, name)
-	for _, v in ipairs(list) do if v == name then return false end end
+local function ListAdd(list, name, cat)
+	local cid = ItemCid(cat, name)
+	for _, v in ipairs(list) do if ItemCid(cat, v) == cid then return false end end
 	table.insert(list, name)
 	return true
 end
@@ -1802,9 +1838,10 @@ P.STATE_LABEL = { build = "构筑", run = "局内", off = "清空" }
 function P.StateOf(name, cat)
 	cat = cat or "spell"
 	if not name then return nil end
-	for _, v in ipairs(OffList(cat)) do if v == name then return "off" end end
+	local cid = ItemCid(cat, name)
+	for _, v in ipairs(OffList(cat)) do if ItemCid(cat, v) == cid then return "off" end end
 
-	for _, v in ipairs(RunSetList(cat)) do if v == name then return "run" end end
+	for _, v in ipairs(RunSetList(cat)) do if ItemCid(cat, v) == cid then return "run" end end
 	if P.InFocus(name, cat) then return "build" end
 	return nil
 end
@@ -1814,21 +1851,21 @@ function P.SetState(name, cat, st)
 	cat = cat or "spell"
 	local focus, run, off = FocusList(cat), RunSetList(cat), OffList(cat)
 	if st == "build" then
-		ListRemove(off, name)
-		ListRemove(run, name)
-		ListAdd(focus, name)
+		ListRemove(off, name, cat)
+		ListRemove(run, name, cat)
+		ListAdd(focus, name, cat)
 	elseif st == "run" then
-		ListRemove(off, name)
-		ListRemove(focus, name)
-		ListAdd(run, name)
+		ListRemove(off, name, cat)
+		ListRemove(focus, name, cat)
+		ListAdd(run, name, cat)
 	elseif st == "off" then
-		ListRemove(focus, name)
-		ListRemove(run, name)
-		ListAdd(off, name)
+		ListRemove(focus, name, cat)
+		ListRemove(run, name, cat)
+		ListAdd(off, name, cat)
 	elseif st == nil then
-		ListRemove(focus, name)
-		ListRemove(run, name)
-		ListRemove(off, name)
+		ListRemove(focus, name, cat)
+		ListRemove(run, name, cat)
+		ListRemove(off, name, cat)
 		st = "blank"
 	else
 		return false
@@ -1916,7 +1953,8 @@ function P.CycleState(name, cat)
 end
 function P.InFocus(name, cat)
 	cat = cat or "spell"
-	for _, v in ipairs(FocusList(cat)) do if v == name then return true end end
+	local cid = ItemCid(cat, name)
+	for _, v in ipairs(FocusList(cat)) do if ItemCid(cat, v) == cid then return true end end
 	return false
 end
 
@@ -2793,7 +2831,7 @@ function P.RuleText(r)
 	if aff and aff ~= "不限" then table.insert(parts, aff) end
 	local picks = tonumber(r.picks) or 0
 	if picks > 0 then table.insert(parts, "选 " .. picks .. " 次") end
-	if r.last then table.insert(parts, "最后升级") end
+	if r.last then table.insert(parts, "兜底升级") end
 	return table.concat(parts, " · ")
 end
 
@@ -4148,11 +4186,15 @@ end
 function P.RefreshStrip()
 	if not strip then return end
 	if not BDPickerDB or not BDPickerDB.show or P.UiMode() == "tiny" then strip:Hide(); return end
-	local order = {}
+	local order, seenId = {}, {}
 	for _, cat in ipairs({ "spell", "ring", "trinket", "amulet" }) do
 		local kind = (cat == "spell") and "spell" or "item"
 		for _, nm in ipairs(P.FocusList(cat) or {}) do
-			order[#order + 1] = { cat = cat, kind = kind, name = nm }
+			local cid = (cat == "spell") and ("S:" .. tostring(nm)) or P.CanonId(nm)
+			if not seenId[cid] then
+				seenId[cid] = true
+				order[#order + 1] = { cat = cat, kind = kind, name = nm }
+			end
 		end
 	end
 	if #order == 0 then strip:Hide(); return end
@@ -4764,13 +4806,18 @@ end
 
 function P.UpdateStats()
 	if not panel or not panel._stats then return end
-	local usedR = tonumber(state.rerollChain) or 0
 	local leftR = tonumber(state.rr) or 0
-	local usedB = tonumber(state.banishUsed) or 0
+	local handR = tonumber(state.handRR) or 0
+	local totalR = math.max(handR, tonumber(BDPickerDB.maxRr) or 1, leftR)
+	local usedR = handR - leftR + (tonumber(state.goldRerolls) or 0)
+	if usedR < 0 then usedR = 0 end
 	local leftB = tonumber(state.bn) or 0
+	local totalB = math.max(tonumber(BDPickerDB.maxBn) or 0, leftB)
+	local usedB = totalB - leftB
+	if usedB < 0 then usedB = 0 end
 	local gold = tonumber(state.skipGold) or 0
 	panel._stats:SetText(string.format("|cff8d8878刷新(%d/%d) 放逐(%d/%d) 跳过(%d)|r",
-		usedR, usedR + leftR, usedB, usedB + leftB, gold))
+		usedR, totalR, usedB, totalB, gold))
 end
 
 function P.RefreshPanel()
@@ -4998,6 +5045,28 @@ local function OnCards(msg)
 
 	state.bn = tonumber(f.bn) or 0
 	state.rr = tonumber(f.rr) or 0
+	local runGold = (AZS_RUN and tonumber(AZS_RUN.gold)) or nil
+	local prevRR, prevBn, prevGold = state.prevRR, state.prevBn, state.prevGold
+	local sameHand = false
+	if prevRR ~= nil then
+		if state.rr < prevRR then
+			sameHand = true
+		elseif runGold ~= nil and prevGold ~= nil and runGold < prevGold and state.rr == prevRR then
+			sameHand = true
+			state.goldRerolls = (tonumber(state.goldRerolls) or 0) + 1
+		elseif state.rr == prevRR and state.bn < (tonumber(prevBn) or 0) then
+			sameHand = true
+		end
+	end
+	if not sameHand then
+		state.goldRerolls = 0
+		state.handRR = state.rr
+	elseif state.rr > (tonumber(state.handRR) or 0) then
+		state.handRR = state.rr
+	end
+	state.prevRR, state.prevBn, state.prevGold = state.rr, state.bn, runGold
+	if state.rr > (tonumber(BDPickerDB.maxRr) or 1) then BDPickerDB.maxRr = state.rr end
+	if state.bn > (tonumber(BDPickerDB.maxBn) or 0) then BDPickerDB.maxBn = state.bn end
 	state.skipReward = tonumber(f.sk) or 0
 	state.gold = tonumber(f.gold)
 	if state.lastAction ~= "reroll" then state.rerollChain = 0 end
@@ -5224,6 +5293,10 @@ function P.NoteRunTick()
 		state.lastRuleMarks = {}
 		state.skipGold = 0
 		state.banishUsed = 0
+		state.rrTotal = 0
+		state.handRR = 0
+		state.goldRerolls = 0
+		state.prevRR, state.prevBn, state.prevGold = nil, nil, nil
 		state.learned = {}
 		state.knownRank = {}
 		state.itemPicks = {}
@@ -5720,7 +5793,7 @@ function P.TryAutoPick(driver)
 		P.Recent("选了 " .. state.lastPick)
 		if w.lastRule and w.name then
 			P.MarkLastRule(w.name)
-			P.Log("最后升级命中：%s", tostring(w.name))
+			P.Log("兜底升级命中：%s", tostring(w.name))
 			if P.RefreshStrip then pcall(P.RefreshStrip) end
 		end
 		if w.kind == "jewel" then P.NotePicked(card) else P.NoteSpellOwned(card) end
@@ -5827,7 +5900,7 @@ function P.RuleLine(card, last)
 	parts[#parts + 1] = rar
 	parts[#parts + 1] = aff
 	if last and card._lastRuleObj then
-		parts[#parts + 1] = "（最后升级）"
+		parts[#parts + 1] = "（兜底升级）"
 		return "|cffff7722" .. table.concat(parts, " ") .. "|r"
 	end
 	return "|cff66ccff" .. table.concat(parts, " ") .. "|r"
@@ -6145,6 +6218,10 @@ loader:SetScript("OnEvent", function(self, event, name)
 		state.lastRuleMarks = {}
 		state.skipGold = 0
 		state.banishUsed = 0
+		state.rrTotal = 0
+		state.handRR = 0
+		state.goldRerolls = 0
+		state.prevRR, state.prevBn, state.prevGold = nil, nil, nil
 		state.learned = {}
 		state.knownRank = {}
 		state.itemPicks = {}
@@ -6169,7 +6246,6 @@ loader:SetScript("OnEvent", function(self, event, name)
 	AZS.On("AZSRUN", function()
 		P.Log("AZSRUN")
 		pcall(P.NoteRunTick)
-		pcall(P.ResetPickCount)
 		state.recent = {}
 		pcall(P.RefreshPanel)
 	end)

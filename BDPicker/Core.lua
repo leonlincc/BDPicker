@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.23"
+P.VERSION = "2.16.24"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2637,6 +2637,21 @@ function P.SpellOwned(name)
 	return false
 end
 
+function P.BanishMark(name)
+	if not name then return false end
+	local st = P.State
+	if type(st) ~= "table" or type(st.banished) ~= "table" then return false end
+	return st.banished[tostring(name)] and true or false
+end
+
+function P.MarkBanished(name)
+	if not name then return end
+	local st = P.State
+	if type(st) ~= "table" then return end
+	st.banished = st.banished or {}
+	st.banished[tostring(name)] = true
+end
+
 function P.SpellRank(name)
 	if not name or name == "" then return nil end
 	local abil = _G.AZS_ABILITIES
@@ -2868,10 +2883,15 @@ local function StripTips(entry, idx)
 	local lines = {}
 	local nm = tostring(entry.name)
 	if entry.kind == "spell" then
-		local _, s = P.SpellKeyOf(nm)
-		table.insert(lines, { string.format("%s（%s）", nm, s and "已获得" or ("未获得 · 构筑第 " .. idx .. " 位")), 1, 1, 1 })
-		if s and tonumber(s.rank) then
-			table.insert(lines, { string.format("当前数值：%d 级", tonumber(s.rank) or 0), 0.55, 0.82, 0.14 })
+		local owned = P.SpellOwned(nm)
+		table.insert(lines, { string.format("%s（%s）", nm,
+			owned and "已获得" or ("未获得 · 构筑第 " .. idx .. " 位")), 1, 1, 1 })
+		if owned then
+			local rank = P.SpellRank(nm) or 1
+			table.insert(lines, { string.format("当前数值：%d 级", rank), 0.55, 0.82, 0.14 })
+		end
+		if P.BanishMark(nm) then
+			table.insert(lines, { "本局已放逐：这手牌里它被主动放逐掉了", 1, 0.3, 0.3 })
 		end
 		if P.WithSpellFacts then P.WithSpellFacts(lines, nm) end
 		return lines
@@ -2907,6 +2927,13 @@ local function StripBtn(i)
 	b.icon:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
 	b.icon:SetWidth(StripIconSize())
 	b.icon:SetHeight(StripIconSize())
+	b.ring = {}
+	for _, side in ipairs({ "top", "bottom", "left", "right" }) do
+		local t = b:CreateTexture(nil, "OVERLAY")
+		t:SetTexture(0.95, 0.13, 0.13, 1)
+		t:Hide()
+		b.ring[side] = t
+	end
 	b.lvl = b:CreateFontString(nil, "OVERLAY")
 	P.ApplyFont(b.lvl, 10, "OUTLINE")
 	b.lvl:SetPoint("TOP", b, "TOP", 0, 1)
@@ -2967,6 +2994,30 @@ function P.RefreshStrip()
 			b.icon:SetVertexColor(0.34, 0.34, 0.34)
 			b.icon:SetAlpha(0.5)
 		end
+		if b.ring then
+			local th = 2
+			local R = b.ring
+			R.top:ClearAllPoints()
+			R.top:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
+			R.top:SetPoint("TOPRIGHT", b, "TOPRIGHT", 0, 0)
+			R.top:SetHeight(th)
+			R.bottom:ClearAllPoints()
+			R.bottom:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 0, 0)
+			R.bottom:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 0, 0)
+			R.bottom:SetHeight(th)
+			R.left:ClearAllPoints()
+			R.left:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
+			R.left:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 0, 0)
+			R.left:SetWidth(th)
+			R.right:ClearAllPoints()
+			R.right:SetPoint("TOPRIGHT", b, "TOPRIGHT", 0, 0)
+			R.right:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 0, 0)
+			R.right:SetWidth(th)
+			local banned = (e.kind == "spell") and P.BanishMark(e.name)
+			for _, t in pairs(R) do
+				if banned then t:Show() else t:Hide() end
+			end
+		end
 		if b.lvl then
 			if e.kind == "spell" then
 				local rank = owned and P.SpellRank(e.name) or nil
@@ -2988,6 +3039,18 @@ function P.RefreshStrip()
 		b:Show()
 	end
 	for i = math.min(#order, maxN) + 1, #stripBtns do stripBtns[i]:Hide() end
+end
+
+function P.StripTipLines(i)
+	local b = stripBtns[i]
+	if not b or not b._entry then return nil end
+	return StripTips(b._entry, b._idx)
+end
+
+function P.StripRing(i)
+	local b = stripBtns[i]
+	if not b or not b.ring or not b.ring.top then return false end
+	return b.ring.top:IsShown() and true or false
 end
 
 function P.StripBadge(i)
@@ -3834,6 +3897,7 @@ function P.NoteRunTick()
 		BDPickerDB.acc = {}
 		BDPickerDB.bdWarned = nil
 		BDPickerDB.bdWarnedItem = nil
+		state.banished = {}
 		state.runT = t or 0
 		P.Log("新的一局：属性统计清零")
 		if P.ResetPickCount then pcall(P.ResetPickCount) end
@@ -4209,6 +4273,8 @@ function P.TryAutoPick(driver)
 			w.idx, P.RarityTxt(w.name, card.rarity), ruleLine))
 		state.lastPick = string.format("放逐 %d. %s", w.idx, tostring(w.name))
 		P.Recent(state.lastPick)
+		if ok and w.name then P.MarkBanished(w.name) end
+		if P.RefreshStrip then pcall(P.RefreshStrip) end
 		P.RefreshPanel()
 		return
 	end
@@ -4635,6 +4701,7 @@ loader:SetScript("OnEvent", function(self, event, name)
 		P.Log("AZSEND")
 		state.cards = {}
 		state.plan = nil
+		state.banished = {}
 		P.RefreshPanel()
 	end)
 	AZS.On("AZSSPELLS", function()

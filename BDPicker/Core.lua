@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.33"
+P.VERSION = "2.16.34"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2971,11 +2971,67 @@ function P.SpellKeyByName(name)
 end
 
 function P.Mech()
-	local m = _G.ASAdvisorMechanics
-	if type(m) == "table" and type(m.spells) == "table" then return m end
 	local b = _G.BDPickerMechanics
 	if type(b) == "table" then return b end
 	return nil
+end
+
+local function FirstMatch(text, patterns)
+	for _, p in ipairs(patterns) do
+		local n = tonumber(string.match(text, p))
+		if n then return n end
+	end
+	return nil
+end
+
+function P.ParseSpellText(text)
+	if not text or text == "" then return nil end
+	text = tostring(text)
+	local hit = FirstMatch(text, { "各造成(%d+)点", "造成(%d+)点伤害", "造成(%d+)点", "(%d+)点伤害",
+		"deals (%d+) damage", "deals (%d+)" })
+	local radius = FirstMatch(text, { "(%d+)码范围内", "(%d+)码内", "(%d+)码", "within (%d+) yards", "(%d+) yards" })
+	local secs = FirstMatch(text, { "持续(%d+)秒", "持续 (%d+) 秒", "持续(%d+)s", "lasts (%d+) sec", "(%d+) sec" })
+	if not (hit or radius or secs) then return nil end
+	return { hit = hit, radius = radius, secs = secs }
+end
+
+function P.LiveOf(key)
+	local db = BDPickerDB
+	local t = db and db.liveSpell
+	if type(t) ~= "table" or not key then return nil end
+	local rec = t[key]
+	if type(rec) ~= "table" then return nil end
+	return rec
+end
+
+function P.LearnSpellBase(key)
+	if not key then return nil end
+	local db = BDPickerDB
+	if not db then return nil end
+	local sp
+	for _, one in ipairs(AZS_SPELLS or {}) do
+		if type(one) == "table" and (one.key == key or tostring(one.spell) == tostring(key)) then
+			sp = one
+			break
+		end
+	end
+	if not sp then return nil end
+	local rank = tonumber(sp.rank) or 0
+	if rank > 1 then return nil end
+	local parsed = P.ParseSpellText(AZS_SPELLTIPS and AZS_SPELLTIPS[key])
+	local cd = tonumber(sp.cdmax)
+	if not parsed and not (cd and cd > 0) then return nil end
+	db.liveSpell = db.liveSpell or {}
+	local rec = db.liveSpell[key] or {}
+	if parsed then
+		if parsed.hit then rec.hit = parsed.hit end
+		if parsed.radius then rec.radius = parsed.radius end
+		if parsed.secs then rec.secs = parsed.secs end
+	end
+	if cd and cd > 0 then rec.cd = cd end
+	rec.rank = 1
+	db.liveSpell[key] = rec
+	return rec
 end
 
 function P.SpellFactLines(name)
@@ -2989,18 +3045,26 @@ function P.SpellFactLines(name)
 
 	local m = P.Mech()
 	local mech = m and m.spells and m.spells[key]
-	if mech then
+	local live = P.LiveOf(key)
+	if mech or live then
 		local parts = {}
-		if mech.cooldown then parts[#parts + 1] = "冷却 " .. fmtNum(mech.cooldown) .. "s" end
-		if mech.hit and mech.hit > 0 then parts[#parts + 1] = "伤害 " .. fmtNum(mech.hit) end
-		if mech.radius then
-			parts[#parts + 1] = "范围 " .. fmtNum(mech.radius) .. "m"
-		elseif mech.range and mech.range > 0 then
+		local cd = (live and live.cd) or (mech and mech.cooldown)
+		local hit = (live and live.hit) or (mech and mech.hit)
+		local radius = (live and live.radius) or (mech and mech.radius)
+		if cd and cd > 0 then parts[#parts + 1] = "冷却 " .. fmtNum(cd) .. "s" end
+		if hit and hit > 0 then parts[#parts + 1] = "伤害 " .. fmtNum(hit) end
+		if radius and radius > 0 then
+			parts[#parts + 1] = "范围 " .. fmtNum(radius) .. "m"
+		elseif mech and mech.range and mech.range > 0 then
 			parts[#parts + 1] = "距离 " .. fmtNum(mech.range) .. "m"
 		end
-		if mech.targets then parts[#parts + 1] = "×" .. tostring(mech.targets) end
-		local timed = mech.shapeData and mech.shapeData[mech.shape]
-		if timed and timed.secs then parts[#parts + 1] = "持续 " .. fmtNum(timed.secs) .. "s" end
+		if mech and mech.targets then parts[#parts + 1] = "×" .. tostring(mech.targets) end
+		local secs = live and live.secs
+		if not secs and mech and mech.shapeData then
+			local timed = mech.shapeData[mech.shape]
+			secs = timed and timed.secs
+		end
+		if secs and secs > 0 then parts[#parts + 1] = "持续 " .. fmtNum(secs) .. "s" end
 		if #parts > 0 then
 			out[#out + 1] = { "基础值：" .. table.concat(parts, " · "), 0.84, 0.74, 0.51 }
 		else
@@ -3195,11 +3259,8 @@ local function LegendRow(name)
 	local e = P.ItemEntry(name)
 	local spell = e and e.spell
 	if not spell then return nil end
-	local rows = ASAdvisorResolvedLegends
-	if type(rows) ~= "table" then
-		local m = P.Mech()
-		rows = m and m.legends
-	end
+	local m = P.Mech()
+	local rows = m and m.legends
 	if type(rows) ~= "table" then return nil end
 	for _, row in ipairs(rows) do
 		if type(row) == "table" and row.spell == spell then return row end
@@ -5258,8 +5319,15 @@ loader:SetScript("OnEvent", function(self, event, name)
 		state.itemCountedCard = nil
 		P.RefreshPanel()
 	end)
+	AZS.On("AZSSPELLTIP", function(msg)
+		local key = string.match(tostring(msg or ""), "^key=([^;]+)")
+		if key and P.LearnSpellBase then pcall(P.LearnSpellBase, key) end
+	end)
 	AZS.On("AZSSPELLS", function()
 		if P.SyncOwnedSpells then pcall(P.SyncOwnedSpells) end
+		for _, one in ipairs(AZS_SPELLS or {}) do
+			if type(one) == "table" and one.key and P.LearnSpellBase then pcall(P.LearnSpellBase, one.key) end
+		end
 		if #state.cards > 0 then P.RefreshPanel() end
 
 		if P.Settings and P.Settings.RefreshRun then pcall(P.Settings.RefreshRun) end

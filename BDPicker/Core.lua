@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.27"
+P.VERSION = "2.16.28"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2869,15 +2869,15 @@ function P.SpellFactLines(name)
 		local timed = mech.shapeData and mech.shapeData[mech.shape]
 		if timed and timed.secs then parts[#parts + 1] = "持续 " .. fmtNum(timed.secs) .. "s" end
 		if #parts > 0 then
-			out[#out + 1] = { "基础参数（未升级）：" .. table.concat(parts, " · "), 0.84, 0.74, 0.51 }
+			out[#out + 1] = { "基础值：" .. table.concat(parts, " · "), 0.84, 0.74, 0.51 }
 		else
-			out[#out + 1] = { "基础参数：这张表里没有它的数据", 0.55, 0.55, 0.55 }
+			out[#out + 1] = { "基础值：这张表里没有它的数据", 0.55, 0.55, 0.55 }
 		end
 	else
-		out[#out + 1] = { "基础参数：没读到静态法术表（不确定）", 0.55, 0.55, 0.55 }
+		out[#out + 1] = { "基础值：没读到静态法术表（不确定）", 0.55, 0.55, 0.55 }
 	end
 
-	if rankNow > 0 then
+	if rankNow > 1 then
 		local head = string.format("当前值：%d 级", rankNow)
 		local _, sp = P.SpellKeyOf(name)
 		local cdmax = tonumber(sp and sp.cdmax)
@@ -2892,7 +2892,7 @@ function P.SpellFactLines(name)
 		for line in string.gmatch(tostring(tip) .. "\n", "(.-)\n") do
 			if line ~= "" then
 				if first then
-					out[#out + 1] = { "效果描述（游戏实测）：" .. line, 0.78, 0.78, 0.78 }
+					out[#out + 1] = { "效果描述：" .. line, 0.78, 0.78, 0.78 }
 					first = false
 				else
 					out[#out + 1] = { line, 0.78, 0.78, 0.78 }
@@ -2946,6 +2946,7 @@ local STRIP_MIN_SIZE = 26
 local STRIP_MAX_SIZE = 44
 local STRIP_DEF_SIZE = 32
 local STRIP_TOP = TITLE_Y - 18
+local STRIP_LABEL_H = 10
 local STRIP_CARDS_GAP = 8
 local PROTECT_H = 4 * MIN_ROW_H + BAR_H
 
@@ -2979,8 +2980,13 @@ local function StripRows()
 	return rows
 end
 
+local function StripPitch()
+	return StripIconSize() + STRIP_GAP + STRIP_LABEL_H
+end
+P.StripPitch = StripPitch
+
 local function StripHeight()
-	return (StripIconSize() + STRIP_GAP) * StripRows()
+	return StripPitch() * StripRows()
 end
 
 local function CardYTop()
@@ -3058,11 +3064,11 @@ local function StripTips(entry, idx)
 	local nm = tostring(entry.name)
 	if entry.kind == "spell" then
 		local owned = P.SpellOwned(nm)
-		table.insert(lines, { string.format("%s（%s）", nm,
-			owned and "已获得" or ("未获得 · 构筑第 " .. idx .. " 位")), 1, 1, 1 })
 		if owned then
-			local rank = P.SpellRank(nm) or 1
-			table.insert(lines, { string.format("当前数值：%d 级", rank), 0.55, 0.82, 0.14 })
+			local rank = tonumber(P.SpellRank(nm)) or 1
+			table.insert(lines, { string.format("%s（%d级）", nm, rank), 1, 1, 1 })
+		else
+			table.insert(lines, { string.format("%s（未获得）", nm), 1, 1, 1 })
 		end
 		if P.BanishMark(nm) then
 			table.insert(lines, { "本局已放逐：这手牌里它被主动放逐掉了", 1, 0.3, 0.3 })
@@ -3071,10 +3077,17 @@ local function StripTips(entry, idx)
 		return lines
 	end
 	local g = StripWorn(nm)
-	table.insert(lines, { string.format("%s（%s）", nm, g and "已佩戴" or ("未获得 · 构筑第 " .. idx .. " 位")), 1, 1, 1 })
-	table.insert(lines, { (SLOT_CN[entry.cat] or entry.cat) ..
-		(g and (g.slot == "amulet" and string.format(" · 第 %d 级", tonumber(g.amount) or 1) or " · 已装备") or ""),
-		0.65, 0.65, 0.65 })
+	local slot = SLOT_CN[entry.cat] or entry.cat
+	local lvl = g and tonumber(g.amount) or nil
+	local state
+	if not g then
+		state = "未获得"
+	elseif lvl then
+		state = string.format("%d级", lvl)
+	else
+		state = "已佩戴"
+	end
+	table.insert(lines, { string.format("%s（%s · %s）", nm, slot, state), 1, 1, 1 })
 	local eff = EffectsLine(LegendRow(nm))
 	if eff then
 		table.insert(lines, { "基础值：" .. eff, 0.84, 0.74, 0.51 })
@@ -3083,10 +3096,19 @@ local function StripTips(entry, idx)
 	end
 	if g and g.text and g.text ~= "" then
 		local txt = string.gsub(tostring(g.text), " · ", " / ")
-		table.insert(lines, { "当前值：" .. txt, 0.55, 0.85, 1 })
+		if (lvl or 1) > 1 then
+			table.insert(lines, { "当前值：" .. txt, 0.55, 0.85, 1 })
+		end
 		table.insert(lines, { "效果描述：" .. txt, 0.78, 0.78, 0.78 })
 	else
-		table.insert(lines, { "当前值：这一局还没拿到", 0.55, 0.55, 0.55 })
+		if (lvl or 1) > 1 then
+			table.insert(lines, { "当前值：这一局还没拿到", 0.55, 0.55, 0.55 })
+		end
+		if eff then
+			table.insert(lines, { "效果描述：" .. eff, 0.78, 0.78, 0.78 })
+		else
+			table.insert(lines, { "效果描述：这一局还没拿到", 0.55, 0.55, 0.55 })
+		end
 	end
 	if P.BanishMark(nm) then
 		table.insert(lines, { "本局已放逐：这手牌里它被主动放逐掉了", 1, 0.3, 0.3 })
@@ -3115,7 +3137,7 @@ local function StripBtn(i)
 	end
 	b.lvl = b:CreateFontString(nil, "OVERLAY")
 	P.ApplyFont(b.lvl, 10, "OUTLINE")
-	b.lvl:SetPoint("TOP", b, "TOP", 0, 1)
+	b.lvl:SetPoint("TOP", b, "BOTTOM", 0, 1)
 	b.lvl:SetJustifyH("CENTER")
 	b.lvl:SetText("")
 	pcall(function() b.lvl:SetShadowOffset(1, -1) end)
@@ -3154,7 +3176,8 @@ function P.RefreshStrip()
 		b.icon:SetWidth(size)
 		b.icon:SetHeight(size)
 		b:ClearAllPoints()
-		b:SetPoint("TOPLEFT", strip, "TOPLEFT", k * (size + STRIP_GAP), -(col * (size + STRIP_GAP)))
+		local pitch = StripPitch()
+		b:SetPoint("TOPLEFT", strip, "TOPLEFT", k * (size + STRIP_GAP), -(col * pitch))
 		b._entry, b._idx = e, i
 		local ie = P.ItemEntry(e.name)
 		local icon = (ie and ie.icon) or P.IconFor(e.kind, e.name)
@@ -3193,14 +3216,66 @@ function P.RefreshStrip()
 			R.right:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 0, 0)
 			R.right:SetWidth(th)
 			local banned = P.BanishMark(e.name)
+			local capped = (not banned) and P.NameAtCap(e.name, e.kind)
+			b._mark = banned and "banish" or (capped and "cap" or nil)
+			if banned then
+				for _, t in pairs(R) do t:SetTexture(0.95, 0.13, 0.13, 1) end
+			elseif capped then
+				for _, t in pairs(R) do t:SetTexture(1, 0.82, 0.15, 1) end
+			end
 			for _, t in pairs(R) do
-				if banned then t:Show() else t:Hide() end
+				if banned or capped then t:Show() else t:Hide() end
 			end
 		end
-		if b.lvl then b.lvl:Hide() end
+		if b.lvl then
+			local showLv, lvText = false, ""
+			if owned and e.kind == "spell" then
+				showLv, lvText = true, string.format("%d", tonumber(P.SpellRank(e.name)) or 1)
+			elseif owned then
+				local g = StripWorn(e.name)
+				local amt = g and tonumber(g.amount)
+				if amt and amt > 0 then showLv, lvText = true, string.format("%d", amt) end
+			end
+			if showLv then
+				b.lvl:SetText(lvText)
+				pcall(function() b.lvl:SetTextColor(1, 0.82, 0.15) end)
+				b.lvl:Show()
+			else
+				b.lvl:SetText("")
+				b.lvl:Hide()
+			end
+		end
 		b:Show()
 	end
 	for i = math.min(#order, maxN) + 1, #stripBtns do stripBtns[i]:Hide() end
+end
+
+function P.NameAtCap(name, kind)
+	if not name then return false end
+	if kind == "spell" then
+		local maxRank = P.CapOf(name, "rank")
+		local rank = tonumber(P.SpellRank(name)) or 0
+		if maxRank and rank >= maxRank then return true end
+		local acc = BDPickerDB and BDPickerDB.acc and BDPickerDB.acc[name]
+		if type(acc) == "table" then
+			for _, f in ipairs(P.CAP_FIELDS or {}) do
+				if f.k ~= "rank" then
+					local cap = P.CapOf(name, f.k)
+					local cur = tonumber(acc[f.k]) or 0
+					if cap and cur >= cap then return true end
+				end
+			end
+		end
+		return false
+	end
+	for _, f in ipairs(P.ITEM_CAP_FIELDS or {}) do
+		local cap = P.CapOf(name, f.k)
+		if cap then
+			local cur = f.stat and P.RuneStat and P.RuneStat(f.stat) or nil
+			if tonumber(cur) and tonumber(cur) >= cap then return true end
+		end
+	end
+	return false
 end
 
 function P.StripTipLines(i)
@@ -3213,6 +3288,12 @@ function P.StripRing(i)
 	local b = stripBtns[i]
 	if not b or not b.ring or not b.ring.top then return false end
 	return b.ring.top:IsShown() and true or false
+end
+
+function P.StripMark(i)
+	local b = stripBtns[i]
+	if not b then return nil end
+	return b._mark
 end
 
 function P.StripBadge(i)

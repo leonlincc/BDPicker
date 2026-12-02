@@ -1261,25 +1261,8 @@ do
 	S.exportBtn, S.importBtn = expBtn, impBtn
 
 	local biFrame
-	local biModal
-
-	local function EnsureBIModal()
-		if biModal or not frame then return biModal end
-		local m = CreateFrame("Frame", "BDPickerBIModal", frame)
-		m._noSync = true
-		m:SetPoint("TOPLEFT", frame, "TOPLEFT", -2, 2)
-		m:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 2, -2)
-		m:EnableMouse(true)
-		m:EnableMouseWheel(true)
-		m:SetFrameStrata("FULLSCREEN_DIALOG")
-		m:SetScript("OnMouseWheel", function() end)
-		m:Hide()
-		biModal = m
-		return m
-	end
 
 	local function HideBI()
-		if biModal then biModal:Hide() end
 		if biFrame then biFrame:Hide() end
 	end
 
@@ -1344,19 +1327,14 @@ do
 		if mode == "export" then
 			local cur = P.CurrentBuild()
 			f.title:SetText(string.format("导出构筑 · |cffffffff%s|r", tostring(cur and cur.name or "?")))
-			f.tip:SetText("|cffffe0a0下面这一串就是整套构筑（乱码是正常的）：Ctrl+A 全选、Ctrl+C 复制，发给别人就能导入|r")
+			f.tip:SetText("|cffffe0a0下面这一串就是整套构筑，复制发给别人就能导入|r")
 			f.note:SetText("|cff888888串里含技能/戒指/饰品/护符 + 优先级规则；不含目标上限。导入只往后面追加，不覆盖现有的|r")
 			f.box:SetText(text or "")
-			f.btnA.text:SetText("全选")
-			f.btnA:SetScript("OnClick", function()
-				f.box:SetFocus()
-				pcall(function() f.box:HighlightText() end)
-				P.Print(string.format("已全选，Ctrl+C 复制即可（共 %d 个字符）", #tostring(text or "")))
-			end)
+			f.btnA:Hide()
 			f.btnB:Hide()
 			f.btnC.text:SetText("关闭")
 			f.btnC:ClearAllPoints()
-			f.btnC:SetPoint("TOPLEFT", f, "TOPLEFT", 176, -94)
+			f.btnC:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -94)
 			f.btnC:Show()
 		else
 			f.title:SetText("导入构筑")
@@ -1390,14 +1368,15 @@ do
 		local ok, err2 = pcall(function()
 			local f = BiFrame()
 			FillIOText(f, mode, text)
-			local m = EnsureBIModal()
-			if m then
-				m:SetFrameLevel(((frame and frame:GetFrameLevel()) or 600) + 150)
-				m:Show()
+			f:SetFrameStrata("FULLSCREEN_DIALOG")
+			f:SetFrameLevel(((frame and frame:GetFrameLevel()) or 600) + 160)
+			local lv = f:GetFrameLevel()
+			for _, b in ipairs({ f.btnA, f.btnB, f.btnC }) do
+				if b and b.SetFrameLevel then pcall(function() b:SetFrameLevel(lv + 8) end) end
 			end
-			f:SetFrameStrata("TOOLTIP")
-			f:SetFrameLevel(700)
+			if f.box then pcall(function() f.box:SetFrameLevel(lv + 8) end) end
 			if f.Raise then pcall(function() f:Raise() end) end
+			f:EnableMouse(true)
 			f:Show()
 			if mode == "import" then
 				f.box:SetText("")

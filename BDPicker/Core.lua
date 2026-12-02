@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.41"
+P.VERSION = "2.16.42"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -4913,6 +4913,43 @@ function P.Show(dry)
 	return true
 end
 
+P.SCORE_NEED = { spell = 6, ring = 2, trinket = 2, amulet = 1 }
+
+function P.RuleCats()
+	local seen, cnt = {}, { spell = 0, ring = 0, trinket = 0, amulet = 0 }
+	for _, r in ipairs((BDPickerDB and BDPickerDB.rules) or {}) do
+		local nm = tostring(r.name or "")
+		if nm ~= "" then
+			local cat = "spell"
+			if (r.kind or "spell") ~= "spell" then
+				local okE, e = pcall(P.ItemEntry, nm)
+				cat = (okE and e and e.slot) or nil
+				if not cat and okE and e and e.spell then cat = "amulet" end
+			end
+			if cat and cnt[cat] ~= nil then
+				local k = cat .. "\1" .. nm
+				if not seen[k] then
+					seen[k] = true
+					cnt[cat] = cnt[cat] + 1
+				end
+			end
+		end
+	end
+	return cnt
+end
+
+function P.ScoreNeed(cat)
+	local need = P.SCORE_NEED[cat or "spell"] or 0
+	return need
+end
+
+function P.CardCat(card)
+	local nm = type(card) == "table" and card._name or card
+	local okE, e = pcall(P.ItemEntry, nm or "")
+	if okE and e and e.slot then return e.slot end
+	return "trinket"
+end
+
 function P.Plan(dry)
 	state.plan = nil
 	if #state.cards == 0 or not state.kind then return nil end
@@ -4925,6 +4962,12 @@ function P.Plan(dry)
 		if card._noReplace and not blockedIdx then blockedIdx, blockedWorn = i, card._blockWorn end
 	end
 
+	local cats = P.RuleCats()
+	local scoreOpen = {}
+	for cat, need in pairs(P.SCORE_NEED) do
+		scoreOpen[cat] = ((cats[cat] or 0) < need)
+	end
+
 	local ruleIdx, ruleScore = nil, nil
 	local rawIdx, rawScore = nil, nil
 	for i, card in ipairs(state.cards) do
@@ -4932,7 +4975,10 @@ function P.Plan(dry)
 			if card._rule ~= nil then
 				if not ruleIdx or (card._score or 0) > ruleScore then ruleIdx, ruleScore = i, card._score end
 			end
-			if not rawIdx or (card._base or card._score or 0) > rawScore then
+			local open
+			if isItem then open = scoreOpen[P.CardCat(card)] and true or false
+			else open = scoreOpen.spell and true or false end
+			if open and (not rawIdx or (card._base or card._score or 0) > rawScore) then
 				rawIdx, rawScore = i, (card._base or card._score or 0)
 			end
 		end
@@ -4979,6 +5025,7 @@ function P.Plan(dry)
 		blockedIdx = blockedIdx, blockedWorn = blockedWorn,
 		ruleIdx = ruleIdx, ruleScore = ruleScore, rawIdx = rawIdx,
 		fallback = fallback, lastRule = lastHit,
+		scoreOpen = scoreOpen, ruleCats = cats,
 	}
 	if plan.canReroll == false then plan.canReroll = false end
 	plan.hand = state.hand
@@ -5008,6 +5055,19 @@ function P.Plan(dry)
 	plan.canBanish = banishIdx ~= nil
 	state.plan = plan
 
+	if pickIdx == nil and ruleIdx == nil and state.scoreMuteHand ~= state.hand then
+		local closed = {}
+		for _, cat in ipairs({ "spell", "ring", "trinket", "amulet" }) do
+			local need = P.SCORE_NEED[cat] or 0
+			if not scoreOpen[cat] then
+				closed[#closed + 1] = string.format("%s %d/%d", P.CatLabel(cat) or cat, cats[cat] or 0, need)
+			end
+		end
+		if #closed > 0 then
+			state.scoreMuteHand = state.hand
+			P.Log("规则已铺满（%s），综合评分不参与推荐", table.concat(closed, "、"))
+		end
+	end
 	if fallback and pickIdx and state.fallbackHand ~= state.hand then
 		state.fallbackHand = state.hand
 		local autoNow = (isItem and db.autoItem or db.autoSpell) and not hasRules

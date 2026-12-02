@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.35"
+P.VERSION = "2.16.36"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -3132,14 +3132,28 @@ function P.SpellFactLines(name)
 
 	local live = P.LiveSpell(name)
 	local snap = live and live.byRank and live.byRank["1"]
-	local parts = {}
-	if snap then
-		if snap.cd and snap.cd > 0 then parts[#parts + 1] = "冷却 " .. fmtNum(snap.cd) .. "s" end
-		if snap.hit and snap.hit > 0 then parts[#parts + 1] = "伤害 " .. fmtNum(snap.hit) end
-		if snap.radius and snap.radius > 0 then parts[#parts + 1] = "范围 " .. fmtNum(snap.radius) .. "m" end
-		if snap.targets then parts[#parts + 1] = "×" .. tostring(snap.targets) end
-		if snap.secs and snap.secs > 0 then parts[#parts + 1] = "持续 " .. fmtNum(snap.secs) .. "s" end
+	local m = P.Mech()
+	local seed = m and m.spells and m.spells[key]
+	local cdNow = (snap and snap.cd) or (seed and seed.cooldown)
+	local hitNow = (snap and snap.hit) or (seed and seed.hit)
+	local radiusNow = (snap and snap.radius) or (seed and seed.radius)
+	local targetsNow = (snap and snap.targets) or (seed and seed.targets)
+	local secsNow = snap and snap.secs
+	if not secsNow and seed and seed.shapeData then
+		local timed = seed.shapeData[seed.shape]
+		secsNow = timed and timed.secs
 	end
+	local parts = {}
+	if cdNow and cdNow > 0 then parts[#parts + 1] = "冷却 " .. fmtNum(cdNow) .. "s" end
+	if hitNow and hitNow > 0 then parts[#parts + 1] = "伤害 " .. fmtNum(hitNow) end
+	if radiusNow and radiusNow > 0 then parts[#parts + 1] = "范围 " .. fmtNum(radiusNow) .. "m" end
+	if not radiusNow and seed and seed.range and seed.range > 0 then
+		if not cdNow and not hitNow then
+			parts[#parts + 1] = "距离 " .. fmtNum(seed.range) .. "m"
+		end
+	end
+	if targetsNow then parts[#parts + 1] = "×" .. tostring(targetsNow) end
+	if secsNow and secsNow > 0 then parts[#parts + 1] = "持续 " .. fmtNum(secsNow) .. "s" end
 	if #parts > 0 then
 		out[#out + 1] = { "基础值：" .. table.concat(parts, " · "), 0.84, 0.74, 0.51 }
 	else
@@ -3150,7 +3164,7 @@ function P.SpellFactLines(name)
 		local parts = {}
 		local _, sp = P.SpellKeyOf(name)
 		local cdmax = tonumber(sp and sp.cdmax)
-		local baseCd = snap and snap.cd
+		local baseCd = (snap and snap.cd) or (seed and seed.cooldown)
 		if cdmax and baseCd and math.abs(cdmax - baseCd) > 0.05 then
 			parts[#parts + 1] = "冷却上限 " .. fmtNum(cdmax) .. "s"
 		end
@@ -3161,7 +3175,7 @@ function P.SpellFactLines(name)
 					local v = tonumber(acc[f.k]) or 0
 					if v > 0 then
 						local txt = tostring(f.label) .. " +" .. fmtNum(v) .. tostring(f.unit or "")
-						local hitBase = snap and snap.hit
+						local hitBase = (snap and snap.hit) or (seed and seed.hit)
 						if f.k == "dmg" and hitBase and hitBase > 0 then
 							txt = txt .. string.format("（估算伤害 %s）", fmtNum(hitBase * (1 + v / 100)))
 						end
@@ -3464,7 +3478,13 @@ local function StripTips(entry, idx)
 		table.insert(lines, { "基础值：初始（游戏实测）" .. string.gsub(tostring(first), " · ", " / "),
 			0.84, 0.74, 0.51 })
 	else
-		table.insert(lines, { "基础值：等待数据更新", 0.55, 0.55, 0.55 })
+		local eff = EffectsLine(LegendRow(nm))
+		if not eff then eff = ItemMechLine(nm) end
+		if eff then
+			table.insert(lines, { "基础值：初始（预置）" .. eff, 0.84, 0.74, 0.51 })
+		else
+			table.insert(lines, { "基础值：等待数据更新", 0.55, 0.55, 0.55 })
+		end
 	end
 	if g and g.text and g.text ~= "" then
 		local txt = string.gsub(tostring(g.text), " · ", " / ")

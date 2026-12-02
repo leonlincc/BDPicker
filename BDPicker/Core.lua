@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.22"
+P.VERSION = "2.16.23"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -602,6 +602,109 @@ function P.ImportBuildData(data, mode, opts)
 	end
 	P.OnDBChanged()
 	return true, res
+end
+
+function P.BDSpellSet(token)
+	local groups = AZS_GEN and AZS_GEN.spells
+	if type(groups) ~= "table" then return nil end
+	local list = groups[token or P.CurrentClassToken()]
+	if type(list) ~= "table" then return nil end
+	local set = {}
+	for _, sp in ipairs(list) do
+		if type(sp) == "table" and sp.name then set[(P.LStr and P.LStr(sp.name)) or tostring(sp.name)] = true end
+	end
+	if next(set) == nil then return nil end
+	return set
+end
+
+function P.BDItemSet()
+	local ok, list = pcall(P.Catalog, "item")
+	if not ok or type(list) ~= "table" then return nil end
+	local set = {}
+	for _, e in ipairs(list) do
+		if e and e.name then set[tostring(e.name)] = true end
+	end
+	if next(set) == nil then return nil end
+	return set
+end
+
+function P.SanitizeBD()
+	local db = BDPickerDB
+	if type(db) ~= "table" then return 0, 0 end
+	local itemSet = P.BDItemSet()
+	local removedS, removedI = 0, 0
+
+	local function prune(list, kind, spellSet)
+		if type(list) ~= "table" then return end
+		local i = #list
+		while i >= 1 do
+			local nm = tostring(list[i])
+			local bad = false
+			if kind == "spell" then
+				bad = (spellSet ~= nil) and (not spellSet[nm])
+			else
+				bad = (itemSet ~= nil) and (not itemSet[nm])
+			end
+			if bad then
+				table.remove(list, i)
+				if kind == "spell" then removedS = removedS + 1 else removedI = removedI + 1 end
+			end
+			i = i - 1
+		end
+	end
+
+	local function pruneRules(list, spellSet)
+		if type(list) ~= "table" then return end
+		local i = #list
+		while i >= 1 do
+			local r = list[i]
+			if type(r) == "table" and r.name then
+				local nm = tostring(r.name)
+				local bad
+				if (r.kind or "spell") == "spell" then
+					bad = (spellSet ~= nil) and (not spellSet[nm])
+				else
+					bad = (itemSet ~= nil) and (not itemSet[nm])
+				end
+				if bad then
+					table.remove(list, i)
+					removedS = removedS + 1
+				end
+			end
+			i = i - 1
+		end
+	end
+
+	local function clean(root, cls)
+		if type(root) ~= "table" then return end
+		local spellSet = cls and P.BDSpellSet(cls) or nil
+		for _, cat in ipairs(P.EXPORT_CATS) do
+			prune(root.focus and root.focus[cat], (cat == "spell") and "spell" or "item", spellSet)
+		end
+		pruneRules(root.rules, spellSet)
+	end
+
+	for _, b in ipairs(db.builds or {}) do
+		if type(b) == "table" then clean(b, b.cls) end
+	end
+	local curB = db.builds and db.builds[db.buildIdx]
+	local curToken = P.CurrentClassToken()
+	local spellSetLive = P.BDSpellSet(curToken)
+	if not (curB and curB.focus == db.focus) then
+		if type(db.focus) == "table" then
+			for _, cat in ipairs(P.EXPORT_CATS) do
+				prune(db.focus[cat], (cat == "spell") and "spell" or "item", spellSetLive)
+			end
+		end
+	end
+	if not (curB and curB.rules == db.rules) then pruneRules(db.rules, spellSetLive) end
+
+	local rS, rI = removedS, removedI
+	if rS > 0 or rI > 0 then
+		P.OnDBChanged()
+		pcall(Print, string.format("存档纠错：移除 %d 个不属于本职业的技能/规则、%d 个无效物品", rS, rI))
+	end
+	return rS, rI
 end
 
 P.CATS = {
@@ -2534,6 +2637,28 @@ function P.SpellOwned(name)
 	return false
 end
 
+function P.SpellRank(name)
+	if not name or name == "" then return nil end
+	local abil = _G.AZS_ABILITIES
+	if type(abil) == "table" then
+		for _, a in ipairs(abil) do
+			if type(a) == "table" then
+				local nm = (AZS_SpellName and a.key and AZS_SpellName(a.key)) or a.key
+				if nm == name or a.key == name or a.name == name then
+					local r = tonumber(a.rank)
+					if r and r >= 1 then return r end
+				end
+			end
+		end
+	end
+	local _, s = P.SpellKeyOf(name)
+	if s then
+		local r = tonumber(s.rank)
+		if r and r >= 1 then return r end
+	end
+	return nil
+end
+
 function P.SpellKeyOf(name)
 	for _, s in ipairs(AZS_SPELLS or {}) do
 		local zh = (AZS_SpellName and AZS_SpellName(s.key)) or s.key
@@ -2782,6 +2907,12 @@ local function StripBtn(i)
 	b.icon:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
 	b.icon:SetWidth(StripIconSize())
 	b.icon:SetHeight(StripIconSize())
+	b.lvl = b:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(b.lvl, 10, "OUTLINE")
+	b.lvl:SetPoint("TOP", b, "TOP", 0, 1)
+	b.lvl:SetJustifyH("CENTER")
+	b.lvl:SetText("")
+	pcall(function() b.lvl:SetShadowOffset(1, -1) end)
 	b:SetScript("OnEnter", function(self)
 		if not self._entry then return end
 		P.TipShow(self, StripTips(self._entry, self._idx))
@@ -2833,12 +2964,37 @@ function P.RefreshStrip()
 			b.icon:SetVertexColor(1, 1, 1)
 			b.icon:SetAlpha(1)
 		else
-			b.icon:SetVertexColor(0.42, 0.42, 0.42)
-			b.icon:SetAlpha(0.55)
+			b.icon:SetVertexColor(0.34, 0.34, 0.34)
+			b.icon:SetAlpha(0.5)
+		end
+		if b.lvl then
+			if e.kind == "spell" then
+				local rank = owned and P.SpellRank(e.name) or nil
+				if rank then
+					b.lvl:SetText(tostring(rank))
+					b.lvl:SetTextColor(1, 0.82, 0.25)
+					b.lvl:Show()
+				elseif owned then
+					b.lvl:SetText("1")
+					b.lvl:SetTextColor(1, 0.82, 0.25)
+					b.lvl:Show()
+				else
+					b.lvl:Hide()
+				end
+			else
+				b.lvl:Hide()
+			end
 		end
 		b:Show()
 	end
 	for i = math.min(#order, maxN) + 1, #stripBtns do stripBtns[i]:Hide() end
+end
+
+function P.StripBadge(i)
+	local b = stripBtns[i]
+	if not b or not b.lvl then return nil end
+	if b.lvl:IsShown() == false then return nil end
+	return b.lvl:GetText()
 end
 
 
@@ -4456,6 +4612,7 @@ classWatch:RegisterEvent("PLAYER_LOGIN")
 classWatch:RegisterEvent("PLAYER_ENTERING_WORLD")
 classWatch:SetScript("OnEvent", function()
 	if P.SyncClass then pcall(P.SyncClass) end
+	if P.SanitizeBD then pcall(P.SanitizeBD) end
 	if P.Settings and P.Settings.RefreshBuilds then pcall(P.Settings.RefreshBuilds) end
 end)
 
@@ -4467,6 +4624,7 @@ loader:SetScript("OnEvent", function(self, event, name)
 	P.EnsureDB()
 
 	P.SyncClass()
+	if P.SanitizeBD then pcall(P.SanitizeBD) end
 	P.EnsureRulesInBuild()
 	BuildUI()
 	if P.BuildSettings then P.BuildSettings() end

@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.28"
+P.VERSION = "2.16.29"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2878,11 +2878,26 @@ function P.SpellFactLines(name)
 	end
 
 	if rankNow > 1 then
-		local head = string.format("当前值：%d 级", rankNow)
+		local parts = {}
 		local _, sp = P.SpellKeyOf(name)
 		local cdmax = tonumber(sp and sp.cdmax)
-		if cdmax then head = head .. " · 冷却上限 " .. fmtNum(cdmax) .. "s" end
-		out[#out + 1] = { head, 0.55, 0.82, 0.14 }
+		if cdmax and mech and mech.cooldown and math.abs(cdmax - mech.cooldown) > 0.05 then
+			parts[#parts + 1] = "冷却上限 " .. fmtNum(cdmax) .. "s"
+		end
+		local acc = BDPickerDB and BDPickerDB.acc and BDPickerDB.acc[name]
+		if type(acc) == "table" then
+			for _, f in ipairs(P.CAP_FIELDS or {}) do
+				if f.k ~= "rank" then
+					local v = tonumber(acc[f.k]) or 0
+					if v > 0 then
+						parts[#parts + 1] = tostring(f.label) .. " +" .. fmtNum(v) .. tostring(f.unit or "")
+					end
+				end
+			end
+		end
+		if #parts > 0 then
+			out[#out + 1] = { "当前值：" .. table.concat(parts, " · "), 0.55, 0.82, 0.14 }
+		end
 	end
 
 	local tip = key and AZS_SPELLTIPS and AZS_SPELLTIPS[key]
@@ -2972,11 +2987,27 @@ local function StripCount()
 	return n
 end
 
+function P.UiMode()
+	local db = BDPickerDB
+	if db and (db.uiMode == "mini" or db.uiMode == "tiny") then return db.uiMode end
+	if db and db.collapsed then return "tiny" end
+	return "full"
+end
+
+local function StripRowLimit()
+	local m = P.UiMode()
+	if m == "mini" then return 1 end
+	if m == "tiny" then return 0 end
+	return STRIP_ICON_ROWS
+end
+
 local function StripRows()
 	local per = StripPerRow()
 	local rows = math.ceil(StripCount() / per)
 	if rows < 1 then rows = 1 end
-	if rows > STRIP_ICON_ROWS then rows = STRIP_ICON_ROWS end
+	local limit = StripRowLimit()
+	if rows > limit then rows = limit end
+	if rows < 0 then rows = 0 end
 	return rows
 end
 
@@ -3152,7 +3183,7 @@ end
 
 function P.RefreshStrip()
 	if not strip then return end
-	if not BDPickerDB or not BDPickerDB.show or (panel and panel._collapsed) then strip:Hide(); return end
+	if not BDPickerDB or not BDPickerDB.show or P.UiMode() == "tiny" then strip:Hide(); return end
 	local order = {}
 	for _, cat in ipairs({ "spell", "ring", "trinket", "amulet" }) do
 		local kind = (cat == "spell") and "spell" or "item"
@@ -3163,7 +3194,8 @@ function P.RefreshStrip()
 	if #order == 0 then strip:Hide(); return end
 	local size = StripIconSize()
 	local per = StripPerRow()
-	local maxN = per * STRIP_ICON_ROWS
+	local maxN = per * StripRowLimit()
+	if maxN < 1 then strip:Hide(); return end
 	strip:SetHeight(StripHeight())
 	strip:Show()
 	for i, e in ipairs(order) do
@@ -3216,7 +3248,7 @@ function P.RefreshStrip()
 			R.right:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 0, 0)
 			R.right:SetWidth(th)
 			local banned = P.BanishMark(e.name)
-			local capped = (not banned) and P.NameAtCap(e.name, e.kind)
+			local capped = (not banned) and owned and P.NameAtCap(e.name, e.kind)
 			b._mark = banned and "banish" or (capped and "cap" or nil)
 			if banned then
 				for _, t in pairs(R) do t:SetTexture(0.95, 0.13, 0.13, 1) end
@@ -3473,9 +3505,10 @@ local function BuildUI()
 		b.text:SetJustifyH("CENTER")
 		b.text:SetText(label)
 		b:SetScript("OnClick", onClick)
+		b._tip = tip
 		b:SetScript("OnEnter", function(self)
 			self.bg:SetTexture(1, 1, 1, 0.26)
-			TipShow(self, { { tip, 1, 1, 1 } })
+			TipShow(self, { { self._tip or tip, 1, 1, 1 } })
 		end)
 		b:SetScript("OnLeave", function(self)
 			self.bg:SetTexture(1, 1, 1, 0.10)
@@ -3719,12 +3752,25 @@ local function LayoutRows(rowH, shown, fontSize)
 	end
 end
 
-function P.ToggleCollapse()
-	if not panel then return end
-	panel._collapsed = not panel._collapsed
-	BDPickerDB.collapsed = panel._collapsed and true or nil
-	P.Log("主窗口 collapsed = %s", tostring(panel._collapsed))
+function P.SetUiMode(mode)
+	if not BDPickerDB then return end
+	if mode ~= "mini" and mode ~= "tiny" then mode = "full" end
+	BDPickerDB.uiMode = (mode == "full") and nil or mode
+	BDPickerDB.collapsed = (mode == "tiny") and true or nil
+	if panel then panel._collapsed = (mode == "tiny") end
+	P.Log("主窗口 uiMode = %s", mode)
 	P.RefreshPanel()
+end
+
+function P.ToggleCollapse()
+	local m = P.UiMode()
+	if m == "full" then
+		P.SetUiMode("mini")
+	elseif m == "mini" then
+		P.SetUiMode("tiny")
+	else
+		P.SetUiMode("full")
+	end
 end
 
 function P.RefreshPanel()
@@ -3746,14 +3792,29 @@ function P.RefreshPanel()
 		chip.bg:SetTexture(on and 0.08 or 0.05, on and 0.4 or 0.05, on and 0.16 or 0.05, 0.9)
 	end
 
-	if panel._minBtn then panel._minBtn.text:SetText(panel._collapsed and "展开" or "最小") end
-	if panel._collapsed then
+	local uiMode = P.UiMode()
+	if panel._minBtn then
+		panel._minBtn.text:SetText(uiMode == "full" and "迷你" or (uiMode == "mini" and "最小" or "展开"))
+		local tip = uiMode == "full" and "迷你：只留标题、开关和一排 BD 图标"
+			or (uiMode == "mini" and "最小：只留标题和开关" or "展开：恢复完整窗口")
+		panel._minBtn._tip = tip
+	end
+	if uiMode == "tiny" then
 		panel:SetHeight(24)
 		footer:Hide()
 		for i = 1, #rows do rows[i]:Hide() end
 		if panel._gear then panel._gear:Hide() end
 		if panel._strip then panel._strip:Hide() end
 		if panel._grip then panel._grip:Hide() end
+		return
+	end
+	if uiMode == "mini" then
+		panel:SetHeight(-STRIP_TOP + StripHeight() + 6)
+		footer:Hide()
+		for i = 1, #rows do rows[i]:Hide() end
+		if panel._gear then panel._gear:Hide() end
+		if panel._grip then panel._grip:Hide() end
+		if panel._strip then panel._strip:Show() end
 		return
 	end
 	if panel._gear then panel._gear:Show() end

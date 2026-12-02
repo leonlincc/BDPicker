@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.38"
+P.VERSION = "2.16.39"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -634,6 +634,8 @@ function P.SanitizeBD()
 	local db = BDPickerDB
 	if type(db) ~= "table" then return 0, 0 end
 	local itemSet = P.BDItemSet()
+	local gen = AZS_GEN
+	if type(gen) ~= "table" or type(gen.spells) ~= "table" then itemSet = nil end
 	local removedS, removedI = 0, 0
 
 	local function prune(list, kind, spellSet)
@@ -645,7 +647,7 @@ function P.SanitizeBD()
 			if kind == "spell" then
 				bad = (spellSet ~= nil) and (not spellSet[nm])
 			else
-				bad = (itemSet ~= nil) and (not itemSet[nm])
+				bad = (itemSet ~= nil) and (not itemSet[nm]) and (not P.ItemKnown(nm))
 			end
 			if bad then
 				table.remove(list, i)
@@ -666,7 +668,7 @@ function P.SanitizeBD()
 				if (r.kind or "spell") == "spell" then
 					bad = (spellSet ~= nil) and (not spellSet[nm])
 				else
-					bad = (itemSet ~= nil) and (not itemSet[nm])
+					bad = (itemSet ~= nil) and (not itemSet[nm]) and (not P.ItemKnown(nm))
 				end
 				if bad then
 					table.remove(list, i)
@@ -1086,7 +1088,7 @@ function P.NoteSlot(name, slot)
 	db.slotOf[name] = slot
 end
 
-local itemIndex, legendByZh, itemOrder, itemToken
+local itemIndex, legendByZh, legendBySpell, itemOrder, itemToken
 
 function P.SpellZhName(spellKey)
 	if not spellKey then return nil end
@@ -1130,7 +1132,7 @@ function P.BuildItemIndex(token)
 	token = token or P.CurrentClassToken()
 	if itemIndex and itemToken == token then return itemIndex end
 	itemToken = token
-	itemIndex, legendByZh, itemOrder = {}, {}, {}
+	itemIndex, legendByZh, legendBySpell, itemOrder = {}, {}, {}, {}
 	local function allow(key)
 		local cls = key and P.ITEM_CLASSES[key]
 		if not cls then return true end
@@ -1164,8 +1166,11 @@ function P.BuildItemIndex(token)
 			local e = { slot = "amulet", en = row.en, icon = row.icon, spell = row.spell }
 			local nm = P.LegendName(e)
 			itemIndex[nm] = e
+			local zh = tostring((P.SpellZhName(row.spell)) or row.spell)
+			itemIndex[tostring(row.en) .. ":" .. zh] = e
 			put(e)
-			legendByZh[(P.SpellZhName(row.spell)) or row.spell] = e
+			legendByZh[zh] = e
+			legendBySpell[row.spell] = e
 		end
 	end
 	return itemIndex
@@ -1180,8 +1185,30 @@ function P.ItemEntry(name)
 	if suffix then
 		local le = legendByZh[suffix]
 		if le then return le end
+		local key = P.SpellKeyByName and P.SpellKeyByName(suffix)
+		if key then
+			le = legendBySpell[key]
+			if le then return le end
+		end
+		local zh = P.SpellZhName and P.SpellZhName(key)
+		if zh then
+			le = legendByZh[zh]
+			if le then return le end
+		end
 	end
 	return nil
+end
+
+function P.ItemKnown(name)
+	if not name or name == "" then return false end
+	local ok, e = pcall(P.ItemEntry, name)
+	if ok and e then return true end
+	local _, suffix = string.match(name, "^(.+)[:：](.+)$")
+	if suffix then
+		local key = P.SpellKeyByName and P.SpellKeyByName(suffix)
+		if key and P.ClassHasSpell(key, P.CurrentClassToken()) then return true end
+	end
+	return false
 end
 
 function P.CapKey(name)
@@ -1832,12 +1859,51 @@ local function BuildIconMaps()
 	end
 	fill(AZS_GEN and AZS_GEN.jewels)
 	fill(AZS_GEN and AZS_GEN.amulets)
+	for _, row in ipairs(P.LEGEND_AMULETS or {}) do
+		if row.icon then
+			iconItem[row.en] = row.icon
+			local zh = P.SpellZhName(row.spell)
+			if zh then iconItem[tostring(row.en) .. ":" .. tostring(zh)] = row.icon end
+		end
+	end
+end
+
+function P.NoteItemIcon(name, icon)
+	if not name or name == "" or not icon or icon == "" then return end
+	local db = BDPickerDB
+	if type(db) ~= "table" then return end
+	if type(db.icons) ~= "table" then db.icons = {} end
+	if db.icons[name] == icon then return end
+	db.icons[name] = icon
+	local e = P.ItemEntry(name)
+	if not e then return end
+	if e.key then db.icons[e.key] = icon end
+	if e.en then
+		db.icons[e.en] = icon
+		if e.spell then
+			local zh = P.SpellZhName(e.spell)
+			if zh then db.icons[tostring(e.en) .. ":" .. tostring(zh)] = icon end
+		end
+	end
+	if e.spell then
+		db.icons["L:" .. tostring(e.spell)] = icon
+		local ln = P.LegendName(e)
+		if db.icons[ln] ~= icon then db.icons[ln] = icon end
+	end
 end
 
 function P.IconFor(kind, name)
+	if not name then return nil end
+	local db = BDPickerDB
+	if kind ~= "spell" then
+		local cached = db and db.icons and db.icons[name]
+		if cached then return cached end
+		local e = P.ItemEntry(name)
+		if e and e.icon then return e.icon end
+	end
 	if not iconSpell then BuildIconMaps() end
 	local m = (kind == "spell") and iconSpell or iconItem
-	if not m or not name then return nil end
+	if not m then return nil end
 	return m[name]
 end
 
@@ -4462,6 +4528,7 @@ local function OnCards(msg)
 				row._cname = row.name
 				row._matchText = (row.effect or "") .. "," .. (row.detail or "")
 
+				P.NoteItemIcon(row.name, row.icon)
 				local okE, e = pcall(P.ItemEntry, row.name)
 				if okE and e and e.spell then
 					row._lspell, row._item = e.spell, e
@@ -4469,6 +4536,7 @@ local function OnCards(msg)
 					P.LearnLegendBase(e.spell, row.name)
 					row._cname = P.LegendName(e)
 					row._name = row._cname
+					P.NoteItemIcon(row._cname, row.icon)
 					if not row.icon or row.icon == "" then row.icon = e.icon end
 					if e.slot then P.NoteSlot(row._cname, e.slot) end
 				elseif okE and e then

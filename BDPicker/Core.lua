@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.30"
+P.VERSION = "2.16.31"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2608,23 +2608,77 @@ local function TipWidthFor(lines)
 end
 P.TipWidthFor = TipWidthFor
 
+local function TipWrapText(text, width)
+	text = tostring(text or "")
+	if text == "" or not width or width <= 40 then return { text } end
+	local chunks = {}
+	local rest = text
+	local guard = 0
+	while rest ~= "" and guard < 200 do
+		guard = guard + 1
+		if TipMeasureWidth(rest) > 0 and TipMeasureWidth(rest) <= width then
+			chunks[#chunks + 1] = rest
+			rest = ""
+			break
+		end
+		local len = #rest
+		local best = 0
+		local lo, hi = 1, len
+		while lo <= hi do
+			local mid = math.floor((lo + hi) / 2)
+			local piece = string.sub(rest, 1, mid)
+			local w = TipMeasureWidth(piece)
+			if w <= 0 then
+				best = math.floor(width / 11)
+				break
+			end
+			if w <= width then
+				best = mid
+				lo = mid + 1
+			else
+				hi = mid - 1
+			end
+		end
+		if best < 1 then best = math.floor(width / 11) end
+		if best < 1 then best = 1 end
+		if best >= len then
+			chunks[#chunks + 1] = rest
+			break
+		end
+		local cut = best
+		local sub = string.sub(rest, 1, cut)
+		local sp = string.find(sub, " ", math.max(1, cut - 8), true)
+		if sp and sp > 1 then cut = sp - 1 end
+		chunks[#chunks + 1] = string.sub(rest, 1, cut)
+		rest = string.sub(rest, cut + 1)
+		rest = string.gsub(rest, "^%s+", "")
+	end
+	if #chunks == 0 then chunks[1] = text end
+	return chunks
+end
+P.TipWrapText = TipWrapText
+
 local function TipShow(owner, lines)
 	EnsureTip()
+	local width = TipWidthFor(lines)
 	local out = {}
+	local bodyWidth = width - 20
 	for _, l in ipairs(lines or {}) do
 		local text = l[1] or ""
 		local r, g, b = l[2], l[3], l[4]
-		if r then
-			out[#out + 1] = string.format("|cff%02x%02x%02x%s|r",
-				math.floor((r or 1) * 255), math.floor((g or 1) * 255), math.floor((b or 1) * 255), text)
-		else
-			out[#out + 1] = text
+		local chunks = TipWrapText(text, bodyWidth)
+		for _, chunk in ipairs(chunks) do
+			if r then
+				out[#out + 1] = string.format("|cff%02x%02x%02x%s|r",
+					math.floor((r or 1) * 255), math.floor((g or 1) * 255), math.floor((b or 1) * 255), chunk)
+			else
+				out[#out + 1] = chunk
+			end
 		end
 	end
 	tipBody:SetText(table.concat(out, "\n"))
 
 	pcall(function() tipBody:SetWordWrap(true) end)
-	local width = TipWidthFor(lines)
 	P.lastTipWidth = width
 	tipFrame:SetWidth(width)
 	local h = #out * 15 + 16
@@ -2816,6 +2870,16 @@ end
 
 function P.SpellRank(name)
 	if not name or name == "" then return nil end
+	local _, sp = P.SpellKeyOf(name)
+	if sp then
+		local r = tonumber(sp.rank)
+		if r and r >= 1 then return r end
+	end
+	local st = P.State
+	if type(st) == "table" and type(st.knownRank) == "table" then
+		local r = tonumber(st.knownRank[name])
+		if r and r >= 1 then return r end
+	end
 	local abil = _G.AZS_ABILITIES
 	if type(abil) == "table" then
 		for _, a in ipairs(abil) do
@@ -2826,16 +2890,6 @@ function P.SpellRank(name)
 				end
 			end
 		end
-	end
-	local st = P.State
-	if type(st) == "table" and type(st.knownRank) == "table" then
-		local r = tonumber(st.knownRank[name])
-		if r and r >= 1 then return r end
-	end
-	local _, s = P.SpellKeyOf(name)
-	if s then
-		local r = tonumber(s.rank)
-		if r and r >= 1 then return r end
 	end
 	local starter = P.StarterSpellName()
 	if starter and starter == name then return 1 end
@@ -2934,7 +2988,11 @@ function P.SpellFactLines(name)
 				if f.k ~= "rank" then
 					local v = tonumber(acc[f.k]) or 0
 					if v > 0 then
-						parts[#parts + 1] = tostring(f.label) .. " +" .. fmtNum(v) .. tostring(f.unit or "")
+						local txt = tostring(f.label) .. " +" .. fmtNum(v) .. tostring(f.unit or "")
+						if f.k == "dmg" and mech and tonumber(mech.hit) and tonumber(mech.hit) > 0 then
+							txt = txt .. string.format("（估算伤害 %s）", fmtNum(tonumber(mech.hit) * (1 + v / 100)))
+						end
+						parts[#parts + 1] = txt
 					end
 				end
 			end
@@ -3147,6 +3205,8 @@ local function StripTips(entry, idx)
 		end
 		if P.BanishMark(nm) then
 			table.insert(lines, { "本局已放逐：这手牌里它被主动放逐掉了", 1, 0.3, 0.3 })
+		elseif owned and P.NameAtCap(nm, "spell") then
+			table.insert(lines, { "规则限定：已到上限，本局不再自动选择", 1, 0.82, 0.15 })
 		end
 		if P.WithSpellFacts then P.WithSpellFacts(lines, nm) end
 		return lines
@@ -3187,6 +3247,8 @@ local function StripTips(entry, idx)
 	end
 	if P.BanishMark(nm) then
 		table.insert(lines, { "本局已放逐：这手牌里它被主动放逐掉了", 1, 0.3, 0.3 })
+	elseif g and P.NameAtCap(nm, "item") then
+		table.insert(lines, { "规则限定：已到上限，本局不再自动选择", 1, 0.82, 0.15 })
 	end
 	return lines
 end

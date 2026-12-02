@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.36"
+P.VERSION = "2.16.37"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2617,13 +2617,22 @@ local function TipMeasureWidth(t)
 	return 0
 end
 
+local function TipCharList(text)
+	local t = {}
+	for ch in string.gmatch(tostring(text or ""), "[\1-\127\194-\244][\128-\191]*") do
+		t[#t + 1] = ch
+	end
+	return t
+end
+P.TipCharList = TipCharList
+
 local function TipWidthFor(lines)
 	local maxW = 0
 	for _, l in ipairs(lines or {}) do
 		local plain = TipPlain(l[1])
 		if string.find(plain, "基础值", 1, true) or string.find(plain, "当前值", 1, true) then
 			local w = TipMeasureWidth(plain)
-			if w <= 0 then w = #plain * 7 end
+			if w <= 0 then w = #TipCharList(plain) * 11 end
 			if w > maxW then maxW = w end
 		end
 	end
@@ -2637,27 +2646,29 @@ P.TipWidthFor = TipWidthFor
 local function TipWrapText(text, width)
 	text = tostring(text or "")
 	if text == "" or not width or width <= 40 then return { text } end
+	local chars = TipCharList(text)
+	if #chars <= 1 then return { text } end
 	local chunks = {}
-	local rest = text
+	local base = 1
 	local guard = 0
-	while rest ~= "" and guard < 200 do
+	while base <= #chars and guard < 200 do
 		guard = guard + 1
-		if TipMeasureWidth(rest) > 0 and TipMeasureWidth(rest) <= width then
-			chunks[#chunks + 1] = rest
-			rest = ""
+		local widthOf = function(n)
+			local piece = table.concat(chars, "", base, n)
+			local w = TipMeasureWidth(piece)
+			if w <= 0 then w = n > 0 and (#TipCharList(piece) * 11) or 0 end
+			return w, piece
+		end
+		local restW = widthOf(#chars)
+		if restW <= width then
+			chunks[#chunks + 1] = table.concat(chars, "", base, #chars)
 			break
 		end
-		local len = #rest
 		local best = 0
-		local lo, hi = 1, len
+		local lo, hi = base, #chars
 		while lo <= hi do
 			local mid = math.floor((lo + hi) / 2)
-			local piece = string.sub(rest, 1, mid)
-			local w = TipMeasureWidth(piece)
-			if w <= 0 then
-				best = math.floor(width / 11)
-				break
-			end
+			local w = widthOf(mid)
 			if w <= width then
 				best = mid
 				lo = mid + 1
@@ -2665,19 +2676,22 @@ local function TipWrapText(text, width)
 				hi = mid - 1
 			end
 		end
-		if best < 1 then best = math.floor(width / 11) end
-		if best < 1 then best = 1 end
-		if best >= len then
-			chunks[#chunks + 1] = rest
+		if best < base then best = base end
+		if best >= #chars then
+			chunks[#chunks + 1] = table.concat(chars, "", base, #chars)
 			break
 		end
 		local cut = best
-		local sub = string.sub(rest, 1, cut)
-		local sp = string.find(sub, " ", math.max(1, cut - 8), true)
-		if sp and sp > 1 then cut = sp - 1 end
-		chunks[#chunks + 1] = string.sub(rest, 1, cut)
-		rest = string.sub(rest, cut + 1)
-		rest = string.gsub(rest, "^%s+", "")
+		for k = best, math.max(base, best - 8), -1 do
+			if chars[k] == " " then
+				cut = k - 1
+				break
+			end
+		end
+		if cut < base then cut = best end
+		chunks[#chunks + 1] = table.concat(chars, "", base, cut)
+		base = cut + 1
+		while base <= #chars and chars[base] == " " do base = base + 1 end
 	end
 	if #chunks == 0 then chunks[1] = text end
 	return chunks
@@ -3160,13 +3174,35 @@ function P.SpellFactLines(name)
 		out[#out + 1] = { "基础值：等待数据更新", 0.55, 0.55, 0.55 }
 	end
 
-	if rankNow > 1 then
+	if rankNow >= 1 then
 		local parts = {}
 		local _, sp = P.SpellKeyOf(name)
 		local cdmax = tonumber(sp and sp.cdmax)
 		local baseCd = (snap and snap.cd) or (seed and seed.cooldown)
 		if cdmax and baseCd and math.abs(cdmax - baseCd) > 0.05 then
 			parts[#parts + 1] = "冷却上限 " .. fmtNum(cdmax) .. "s"
+		end
+		local accRec = BDPickerDB and BDPickerDB.acc and BDPickerDB.acc[name]
+		local accDmg = type(accRec) == "table" and (tonumber(accRec.dmg) or 0) or 0
+		local cur = live and live.byRank and live.byRank[tostring(rankNow)]
+		if cur then
+			if cur.hit and hitNow and cur.hit ~= hitNow and accDmg <= 0 then
+				local pct = hitNow > 0 and (cur.hit / hitNow - 1) * 100 or 0
+				if math.abs(pct) >= 1 then
+					parts[#parts + 1] = "伤害 " .. fmtNum(cur.hit) .. "（" .. (pct > 0 and "+" or "") .. fmtNum(pct) .. "%）"
+				else
+					parts[#parts + 1] = "伤害 " .. fmtNum(cur.hit)
+				end
+			end
+			if cur.radius and radiusNow and cur.radius ~= radiusNow then
+				parts[#parts + 1] = "范围 " .. fmtNum(cur.radius) .. "m"
+			end
+			if cur.targets and targetsNow and cur.targets ~= targetsNow then
+				parts[#parts + 1] = "×" .. tostring(cur.targets)
+			end
+			if cur.secs and secsNow and cur.secs ~= secsNow then
+				parts[#parts + 1] = "持续 " .. fmtNum(cur.secs) .. "s"
+			end
 		end
 		local acc = BDPickerDB and BDPickerDB.acc and BDPickerDB.acc[name]
 		if type(acc) == "table" then
@@ -3175,9 +3211,9 @@ function P.SpellFactLines(name)
 					local v = tonumber(acc[f.k]) or 0
 					if v > 0 then
 						local txt = tostring(f.label) .. " +" .. fmtNum(v) .. tostring(f.unit or "")
-						local hitBase = (snap and snap.hit) or (seed and seed.hit)
-						if f.k == "dmg" and hitBase and hitBase > 0 then
-							txt = txt .. string.format("（估算伤害 %s）", fmtNum(hitBase * (1 + v / 100)))
+						local curHit = (cur and cur.hit) or hitNow
+						if f.k == "dmg" and curHit and curHit > 0 then
+							txt = txt .. string.format("（估算伤害 %s）", fmtNum(curHit * (1 + v / 100)))
 						end
 						parts[#parts + 1] = txt
 					end
@@ -3456,8 +3492,8 @@ local function StripTips(entry, idx)
 			table.insert(lines, { "本局已放逐：这手牌里它被主动放逐掉了", 1, 0.3, 0.3 })
 		elseif owned and P.NameAtCap(nm, "spell") then
 			local why = P.CapReason(nm, "spell")
-			table.insert(lines, { why and string.format("规则限定：已到上限（%s），本局不再自动选择", why)
-				or "规则限定：已到上限，本局不再自动选择", 1, 0.82, 0.15 })
+			table.insert(lines, { why and ("本局不再自动升级：" .. why)
+				or "本局不再自动升级", 1, 0.82, 0.15 })
 		end
 		if P.WithSpellFacts then P.WithSpellFacts(lines, nm) end
 		return lines
@@ -3506,8 +3542,8 @@ local function StripTips(entry, idx)
 		table.insert(lines, { "本局已放逐：这手牌里它被主动放逐掉了", 1, 0.3, 0.3 })
 	elseif g and P.NameAtCap(nm, "item") then
 		local why = P.CapReason(nm, "item")
-		table.insert(lines, { why and string.format("规则限定：已到上限（%s），本局不再自动选择", why)
-			or "规则限定：已到上限，本局不再自动选择", 1, 0.82, 0.15 })
+		table.insert(lines, { why and ("本局不再自动升级：" .. why)
+			or "本局不再自动升级", 1, 0.82, 0.15 })
 	end
 	return lines
 end

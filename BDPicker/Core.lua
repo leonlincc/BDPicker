@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.43"
+P.VERSION = "2.16.44"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -1181,7 +1181,13 @@ function P.BuildItemIndex(token)
 	end
 	local function put(e)
 		local en = e.en
-		itemIndex[(P.LStr and P.LStr(en)) or en] = e
+		local zh = e.zh or ((P.LStr and P.LStr(en)) or en)
+		e.zh = zh
+		if BDPickerDB then
+			BDPickerDB.itemNames = BDPickerDB.itemNames or {}
+			BDPickerDB.itemNames[tostring(en)] = zh
+		end
+		if not e.spell then itemIndex[zh] = e end
 		itemIndex[en] = e
 		itemOrder[#itemOrder + 1] = e
 	end
@@ -1213,6 +1219,8 @@ function P.BuildItemIndex(token)
 		if mine and spells[row.spell] then
 			local e = { slot = "amulet", en = row.en, icon = row.icon, spell = row.spell }
 			local nm = P.LegendName(e)
+			local zbase = string.match(nm, "^(.+)[:：]")
+			e.zh = zbase
 			itemIndex[nm] = e
 			local zh = tostring((P.SpellZhName(row.spell)) or row.spell)
 			itemIndex[tostring(row.en) .. ":" .. zh] = e
@@ -1245,6 +1253,69 @@ function P.ItemEntry(name)
 		end
 	end
 	return nil
+end
+
+function P.ItemMeta(name, lspell)
+	local db = BDPickerDB
+	local map = (db and db.itemNames) or {}
+	local function relMap(en, zh)
+		if type(en) ~= "string" or en == "" then return end
+		if type(zh) ~= "string" or zh == "" then return end
+		if not BDPickerDB then return end
+		BDPickerDB.itemNames = BDPickerDB.itemNames or {}
+		BDPickerDB.itemNames[en] = zh
+	end
+	if lspell and lspell ~= "" then
+		local en = nil
+		for _, row in ipairs(P.LEGEND_AMULETS or {}) do
+			if row.spell == lspell then en = row.en; break end
+		end
+		local zh = (db and db.legendBase and db.legendBase[lspell])
+			or (en and ((P.LStr and P.LStr(en)) or en)) or nil
+		relMap(en, zh)
+		return { id = "L:" .. tostring(lspell), spell = lspell, en = en, zh = zh }
+	end
+	name = tostring(name or "")
+	if name == "" then return nil end
+	if string.sub(name, 1, 2) == "L:" then return P.ItemMeta(nil, string.sub(name, 3)) end
+	if string.sub(name, 1, 2) == "I:" then return P.ItemMeta(string.sub(name, 3), nil) end
+	local okE, e = pcall(P.ItemEntry, name)
+	if okE and e then
+		if e.spell then return P.ItemMeta(nil, e.spell) end
+		local en = e.en or name
+		local zh = e.zh or map[en] or ((P.LStr and P.LStr(en)) or en)
+		relMap(en, zh)
+		return { id = "I:" .. tostring(en), en = en, zh = zh, slot = e.slot }
+	end
+	local base, suffix = string.match(name, "^(.+)[:：](.+)$")
+	if base then
+		local key = P.SpellKeyByName and P.SpellKeyByName(suffix)
+		if key then return P.ItemMeta(nil, key) end
+		local okB, be = pcall(P.ItemEntry, base)
+		if okB and be and not be.spell then
+			local en = be.en or base
+			local zh = be.zh or map[en] or ((P.LStr and P.LStr(en)) or en)
+			relMap(en, zh)
+			return { id = "I:" .. tostring(en), en = en, zh = zh, slot = be.slot }
+		end
+	end
+	return { id = "I:" .. name, en = name, zh = map[name] or name }
+end
+
+function P.CanonId(name, lspell)
+	local m = P.ItemMeta(name, lspell)
+	if not m or not m.id then return "I:" .. tostring(name or "") end
+	return m.id
+end
+
+function P.CanonText(name, lspell)
+	local m = P.ItemMeta(name, lspell)
+	if not m then return tostring(name or "") end
+	if m.spell then
+		local base = m.zh or m.en or m.spell
+		return tostring(base) .. ":" .. tostring(P.SpellZhName(m.spell) or m.spell)
+	end
+	return tostring(m.zh or m.en or name or "")
 end
 
 function P.ItemKnown(name, token)
@@ -1619,8 +1690,9 @@ function P.AddRule(kind, name)
 	local okE, e = pcall(P.ItemEntry, name)
 	if okE and e and e.spell then
 		r.lspell, r.len = e.spell, e.en
-		r.name = P.LegendName(e)
 	end
+	r.cid = P.CanonId(name, r.lspell)
+	r.name = P.CanonText(name, r.lspell)
 	table.insert(BDPickerDB.rules, r)
 
 	P.EnsureRulesInBuild()
@@ -1635,8 +1707,9 @@ function P.InsertRuleAt(kind, name, beforeIdx)
 	local okE, e = pcall(P.ItemEntry, name)
 	if okE and e and e.spell then
 		r.lspell, r.len = e.spell, e.en
-		r.name = P.LegendName(e)
 	end
+	r.cid = P.CanonId(name, r.lspell)
+	r.name = P.CanonText(name, r.lspell)
 	local pos = #rules + 1
 	if beforeIdx and rules[beforeIdx] and type(rules[beforeIdx]) == "table" and
 		(rules[beforeIdx].kind == kind or rules[beforeIdx].kind == "any") then
@@ -1650,8 +1723,10 @@ end
 
 function P.RuleDisplayName(r)
 	if type(r) ~= "table" then return "" end
-	if r.lspell then return P.LegendName({ spell = r.lspell, en = r.len or r.name }) end
-	return tostring(r.name or "")
+	if (r.kind or "spell") == "spell" then return tostring(r.name or "") end
+	if r.lspell then return P.CanonText(nil, r.lspell) end
+	if r.cid then return P.CanonText(r.cid) end
+	return P.CanonText(r.name)
 end
 
 function P.ItemPickKey(name, lspell)
@@ -1661,12 +1736,17 @@ function P.ItemPickKey(name, lspell)
 	return "item:" .. tostring(name or "")
 end
 
+function P.ItemPickKey(name, lspell)
+	return P.CanonId(name, lspell)
+end
+
 function P.RuleId(r)
 	if type(r) ~= "table" then return "" end
 	if (r.kind or "spell") == "spell" then
 		return "spell:" .. tostring(r.name or "")
 	end
-	return P.ItemPickKey(P.RuleDisplayName(r), r.lspell)
+	if r.cid then return "item:" .. tostring(r.cid) end
+	return "item:" .. P.CanonId(r.name, r.lspell)
 end
 
 function P.SetRuleLast(i, on)
@@ -1718,7 +1798,7 @@ function P.NotePicked(card)
 	local st0 = P.State
 	if type(st0) == "table" and st0.itemCountedCard == card then return end
 	if type(db.pickCount) ~= "table" then db.pickCount = {} end
-	local id = P.ItemPickKey(card._cname or card._name, card._lspell)
+	local id = "item:" .. P.CanonId(card._cname or card._name, card._lspell)
 	db.pickCount[id] = (tonumber(db.pickCount[id]) or 0) + 1
 	local st = P.State
 	if type(st) == "table" then
@@ -3325,67 +3405,42 @@ function P.SpellFactLines(name)
 		out[#out + 1] = { "基础值：等待数据更新", 0.55, 0.55, 0.55 }
 	end
 
-	if rankNow >= 1 then
+	if rankNow >= 2 then
 		local parts = {}
 		local _, sp = P.SpellKeyOf(name)
-		local cdmax = tonumber(sp and sp.cdmax)
 		local baseCd = (snap and snap.cd) or (seed and seed.cooldown)
+		local cdmax = tonumber(sp and sp.cdmax)
 		if cdmax and baseCd and math.abs(cdmax - baseCd) > 0.05 then
-			parts[#parts + 1] = "冷却上限 " .. fmtNum(cdmax) .. "s"
+			parts[#parts + 1] = "冷却 " .. fmtNum(cdmax) .. "s"
 		end
-		local accRec = BDPickerDB and BDPickerDB.acc and BDPickerDB.acc[name]
-		local accDmg = type(accRec) == "table" and (tonumber(accRec.dmg) or 0) or 0
-		local cur = live and live.byRank and live.byRank[tostring(rankNow)]
-		if cur then
-			if cur.hit and hitNow and cur.hit ~= hitNow and accDmg <= 0 then
-				local pct = hitNow > 0 and (cur.hit / hitNow - 1) * 100 or 0
-				if math.abs(pct) >= 1 then
-					parts[#parts + 1] = "伤害 " .. fmtNum(cur.hit) .. "（" .. (pct > 0 and "+" or "") .. fmtNum(pct) .. "%）"
-				else
-					parts[#parts + 1] = "伤害 " .. fmtNum(cur.hit)
-				end
-			end
-			if cur.radius and radiusNow and cur.radius ~= radiusNow then
-				parts[#parts + 1] = "范围 " .. fmtNum(cur.radius) .. "m"
-			end
-			if cur.targets and targetsNow and cur.targets ~= targetsNow then
-				parts[#parts + 1] = "×" .. tostring(cur.targets)
-			end
-			if cur.secs and secsNow and cur.secs ~= secsNow then
-				parts[#parts + 1] = "持续 " .. fmtNum(cur.secs) .. "s"
-			end
-		elseif rankNow > 1 and P.ParseSpellText and AZS_SPELLTIPS and AZS_SPELLTIPS[key] then
-			local seen = P.ParseSpellText(AZS_SPELLTIPS[key])
-			if accDmg <= 0 and seen and seen.hit and hitNow and seen.hit ~= hitNow then
-				local pct = hitNow > 0 and (seen.hit / hitNow - 1) * 100 or 0
-				if math.abs(pct) >= 1 then
-					parts[#parts + 1] = "伤害 " .. fmtNum(seen.hit) .. "（" .. (pct > 0 and "+" or "") .. fmtNum(pct) .. "%）"
-				else
-					parts[#parts + 1] = "伤害 " .. fmtNum(seen.hit)
-				end
-			end
-			if seen and seen.radius and radiusNow and seen.radius ~= radiusNow then
-				parts[#parts + 1] = "范围 " .. fmtNum(seen.radius) .. "m"
-			end
+		local src = live and live.byRank and live.byRank[tostring(rankNow)] or nil
+		if not src and AZS_SPELLTIPS and AZS_SPELLTIPS[key] and P.ParseSpellText then
+			local okP, seen = pcall(P.ParseSpellText, AZS_SPELLTIPS[key])
+			if okP then src = seen end
 		end
-		local acc = BDPickerDB and BDPickerDB.acc and BDPickerDB.acc[name]
-		if type(acc) == "table" then
-			for _, f in ipairs(P.CAP_FIELDS or {}) do
-				if f.k ~= "rank" then
-					local v = tonumber(acc[f.k]) or 0
-					if v > 0 then
-						local txt = tostring(f.label) .. " +" .. fmtNum(v) .. tostring(f.unit or "")
-						local curHit = (cur and cur.hit) or hitNow
-						if f.k == "dmg" and curHit and curHit > 0 then
-							txt = txt .. string.format("（估算伤害 %s）", fmtNum(curHit * (1 + v / 100)))
-						end
-						parts[#parts + 1] = txt
-					end
-				end
+		if src then
+			if src.cd and cdmax == nil and baseCd and math.abs(src.cd - baseCd) > 0.05 then
+				parts[#parts + 1] = "冷却 " .. fmtNum(src.cd) .. "s"
+			end
+			if src.hit and hitNow and math.abs(src.hit - hitNow) > 0.5 then
+				parts[#parts + 1] = "伤害 " .. fmtNum(src.hit)
+			end
+			if src.radius and radiusNow and src.radius ~= radiusNow then
+				parts[#parts + 1] = "范围 " .. fmtNum(src.radius) .. "m"
+			end
+			if src.targets and targetsNow and src.targets ~= targetsNow then
+				parts[#parts + 1] = "×" .. tostring(src.targets)
+			end
+			if src.secs and secsNow and math.abs(src.secs - secsNow) > 0.05 then
+				parts[#parts + 1] = "持续 " .. fmtNum(src.secs) .. "s"
 			end
 		end
 		if #parts > 0 then
 			out[#out + 1] = { "当前值：" .. table.concat(parts, " · "), 0.55, 0.82, 0.14 }
+		elseif src or cdmax then
+			out[#out + 1] = { "当前值：和 1 级一样", 0.55, 0.82, 0.14 }
+		else
+			out[#out + 1] = { "当前值：等待数据更新", 0.55, 0.55, 0.55 }
 		end
 	end
 

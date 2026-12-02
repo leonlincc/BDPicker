@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.10"
+P.VERSION = "2.16.11"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -1192,6 +1192,41 @@ function P.AddRule(kind, name)
 	return true
 end
 
+function P.InsertRuleAt(kind, name, beforeIdx)
+	if not name or name == "" then return false, "名字是空的" end
+	local rules = BDPickerDB.rules
+	local exist
+	for i = 1, #rules do
+		local r = rules[i]
+		if type(r) == "table" and r.kind == kind and r.name and tostring(r.name) == tostring(name) then
+			exist = i
+			break
+		end
+	end
+	if exist then
+		if beforeIdx then
+			local ok = P.MoveRuleTo(exist, beforeIdx)
+			return ok, "moved"
+		end
+		return true, "moved"
+	end
+	local r = { kind = kind, name = name, affix = "不限", rarity = -1, picks = 0 }
+	local okE, e = pcall(P.ItemEntry, name)
+	if okE and e and e.spell then
+		r.lspell, r.len = e.spell, e.en
+		r.name = P.LegendName(e)
+	end
+	local pos = #rules + 1
+	if beforeIdx and rules[beforeIdx] and type(rules[beforeIdx]) == "table" and
+		(rules[beforeIdx].kind == kind or rules[beforeIdx].kind == "any") then
+		pos = beforeIdx
+	end
+	table.insert(rules, pos, r)
+	P.EnsureRulesInBuild()
+	P.OnDBChanged()
+	return true, "added"
+end
+
 function P.RuleDisplayName(r)
 	if type(r) ~= "table" then return "" end
 	if r.lspell then return P.LegendName({ spell = r.lspell, en = r.len or r.name }) end
@@ -1442,6 +1477,34 @@ function P.CurrentClassName()
 	local c = AZS_GEN and AZS_GEN.classByToken and AZS_GEN.classByToken[token]
 	if type(c) == "table" and c.name then return LStr(c.name) end
 	return ClassName(token)
+end
+
+function P.SyncClass()
+	local ok, _, token = pcall(UnitClass, "player")
+	if not ok or type(token) ~= "string" or token == "" then return false end
+	local db = BDPickerDB
+	if not db then return false end
+	local old = db.lastClass
+	db.lastClass = token
+	P.classKnown = true
+	local builds = db.builds or {}
+	local cur = builds[db.buildIdx or 1]
+	local switched = false
+	if cur and cur.cls and cur.cls ~= token then
+		for i = 1, #builds do
+			if builds[i] and builds[i].cls == token then
+				P.SwitchBuild(i)
+				switched = true
+				break
+			end
+		end
+	end
+	if switched or old ~= token then
+		if P.Settings and P.Settings.Refresh then pcall(P.Settings.Refresh) end
+		P.OnDBChanged()
+	end
+	P.Log("职业同步：%s（原 %s）%s", tostring(token), tostring(old), switched and "已切到本职业方案" or "")
+	return true
 end
 
 local function RecordPool(name, lines)
@@ -3856,6 +3919,14 @@ SLASH_BDPICKER1 = "/bdp"
 SLASH_BDPICKER2 = "/bdpicker"
 SlashCmdList.BDPICKER = HandleCommand
 
+local classWatch = CreateFrame("Frame")
+classWatch:RegisterEvent("PLAYER_LOGIN")
+classWatch:RegisterEvent("PLAYER_ENTERING_WORLD")
+classWatch:SetScript("OnEvent", function()
+	if P.SyncClass then pcall(P.SyncClass) end
+	if P.Settings and P.Settings.RefreshBuilds then pcall(P.Settings.RefreshBuilds) end
+end)
+
 local loader = CreateFrame("Frame")
 loader:RegisterEvent("ADDON_LOADED")
 loader:SetScript("OnEvent", function(self, event, name)
@@ -3863,6 +3934,7 @@ loader:SetScript("OnEvent", function(self, event, name)
 	self:UnregisterEvent("ADDON_LOADED")
 	P.EnsureDB()
 
+	P.SyncClass()
 	P.EnsureRulesInBuild()
 	BuildUI()
 	if P.BuildSettings then P.BuildSettings() end

@@ -1236,6 +1236,7 @@ do
 			end
 			table.insert(lines, { hasRule and "这条已经在优先级规则里了" or "点行本身 = 选中它，再去右上点「加入优先级」",
 				0.75, 0.75, 0.75 })
+			table.insert(lines, { "长按这一行 0.3 秒再拖：拖到右边优先级列表 = 直接加规则；拖到本列表别处 = 调整构筑顺序", 0.6, 0.8, 0.9 })
 			if category == "spell" then pcall(P.WithSpellFacts, lines, data.name) end
 			P.TipShow(self, lines)
 		end)
@@ -1261,7 +1262,7 @@ do
 	rhint:SetWidth(RIGHT_W)
 	rhint:SetHeight(24)
 	rhint:SetJustifyH("LEFT")
-rhint:SetText("|cff888888从上到下 = 优先高→低，第一条命中的生效；技能规则与物品规则分开排、互不影响；点蓝格 = 稀有度，点橙格 = 词条，按住某一行 0.3 秒就能拖着重排优先级（↑↓ 也行），× 删除|r")
+rhint:SetText("|cff888888从上到下 = 优先高→低，第一条命中的生效；技能规则与物品规则分开排、互不影响；点蓝格 = 稀有度，点橙格 = 词条，按住某一行 0.3 秒就能拖着重排优先级（↑↓ 也行），× 删除；左栏「构筑」里长按 0.3 秒，可直接拖进这个列表当规则|r")
 
 local dragWatch
 
@@ -1276,13 +1277,14 @@ function S.StartBuildDrag(cat, name)
 		if P.OnDBChanged then pcall(P.OnDBChanged) end
 	end
 
-	S.drag = { cat = cat, name = name }
+	S.drag = { cat = cat, name = name, at = (GetTime and GetTime() or 0), active = false, done = false }
 
 	if not dragWatch then
 		dragWatch = CreateFrame("Frame")
 		dragWatch._noSync = true
 		dragWatch:SetScript("OnUpdate", function()
-			if not S.drag then
+			local d = S.drag
+			if not d then
 				dragWatch:Hide()
 				return
 			end
@@ -1296,9 +1298,59 @@ function S.StartBuildDrag(cat, name)
 			end
 			if not down then
 				dragWatch:Hide()
-				endDrag()
+				if d.active then
+					endDrag()
+				else
+					S.drag = nil
+					if S.RefreshBuilds then S.RefreshBuilds() end
+				end
 				return
 			end
+
+			local now = (GetTime and GetTime() or 0)
+			if not d.active then
+				if now - (d.at or 0) < 0.3 then return end
+				d.active = true
+				if P.TipHide then pcall(P.TipHide) end
+				if S.RefreshBuilds then S.RefreshBuilds() end
+			end
+
+			if not d.done and ruleList and MouseIsOver then
+				local rows = ruleList.rows
+				local firstIdx = math.floor((ruleList.offset or 0) / ROW_H) + 1
+				local dropped, beforeIdx
+				for i, r in ipairs(rows) do
+					if r:IsShown() then
+						local ok, hover = pcall(MouseIsOver, r)
+						if ok and hover then
+							local view = ruleList.items[firstIdx + i - 1]
+							beforeIdx = view and view.idx or nil
+							dropped = true
+							break
+						end
+					end
+				end
+				if not dropped then
+					local ok, over = pcall(MouseIsOver, ruleList)
+					if ok and over then dropped, beforeIdx = true, nil end
+				end
+				if dropped then
+					d.done = true
+					local kind = P.RuleKind(d.cat)
+					local ok2, how = P.InsertRuleAt(kind, d.name, beforeIdx)
+					if ok2 then
+						P.Print(string.format("已把 %s 加入优先级规则（%s）", tostring(d.name),
+							how == "moved" and "挪到落点" or "插到落点"))
+						if P.Rescore then pcall(P.Rescore) end
+						if S.RefreshBuilds then S.RefreshBuilds() end
+						if S.RefreshRules then S.RefreshRules() end
+					else
+						P.Print("没加上：" .. tostring(how or "未知原因"))
+					end
+					return
+				end
+			end
+
 			if not buildList or not MouseIsOver then return end
 			local rows, firstIdx = buildList.rows, math.floor(buildList.offset / ROW_H) + 1
 			for i, r in ipairs(rows) do
@@ -1308,8 +1360,8 @@ function S.StartBuildDrag(cat, name)
 						local idx = firstIdx + i - 1
 						local target = buildList.items[idx]
 						if target and target.name and target.state == "build" and
-							target.name ~= S.drag.name then
-							if P.MoveFocus(S.drag.cat, S.drag.name, target.name) then
+							target.name ~= d.name then
+							if P.MoveFocus(d.cat, d.name, target.name) then
 								S.RefreshBuilds()
 							end
 						end

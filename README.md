@@ -24,6 +24,11 @@ BDPicker 读取游戏自己下发的 `AZSCARDS` 报文，按你自己设的优�
 <img width="969" height="330" alt="image" src="https://github.com/user-attachments/assets/00352b0f-92a9-4b91-83ff-8771758c56f8" />
 <img width="975" height="330" alt="image" src="https://github.com/user-attachments/assets/faed570b-4591-4b9f-869c-093ef12948ca" />
 
+这是挂机通宵的战绩：
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/1d28ddcd-a011-4e98-b6d3-7970245744d0" />
+
+
+
 ## 安装
 
 1. 把 `BDPicker` 文件夹放进 `<游戏目录>\Interface\AddOns\BDPicker`。

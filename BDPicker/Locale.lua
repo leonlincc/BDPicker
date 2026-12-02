@@ -229,6 +229,10 @@ local D = {
 	["已对准优先级列表：松手追加到末尾"] = "On the rules list: release to append it at the end",
 	["已把 %s 加入优先级规则（%s）"] = "Added %s to the priority rules (%s)",
 	["没加上："] = "Could not add: ",
+	["导出构筑"] = "Export build",
+	["导入构筑"] = "Import build",
+	["导入整个构筑"] = "Import whole build",
+	["只导入技能/物品"] = "Import skills/items only",
 }
 
 local order = {}

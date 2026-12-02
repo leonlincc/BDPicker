@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.17"
+P.VERSION = "2.16.18"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -347,6 +347,148 @@ function P.RenameBuild(i, name)
 	db.builds[i].name = name
 	P.OnDBChanged()
 	return true
+end
+
+P.EXPORT_CATS = { "spell", "ring", "trinket", "amulet" }
+
+local function EscTok(v)
+	v = tostring(v or "")
+	v = string.gsub(v, "%%", "%%25")
+	v = string.gsub(v, "%|", "%%7C")
+	v = string.gsub(v, ",", "%%2C")
+	return v
+end
+
+local function UnescTok(v)
+	v = string.gsub(tostring(v or ""), "%%7C", "|")
+	v = string.gsub(v, "%%2C", ",")
+	v = string.gsub(v, "%%25", "%%")
+	return v
+end
+
+function P.ExportBuildText(i)
+	local idx = i or (BDPickerDB.buildIdx or 1)
+	local b = P.Builds()[idx]
+	if not b then return nil, "没有选中的构筑" end
+	local live = (idx == (BDPickerDB.buildIdx or 1))
+	local parts = { "BDP2", "b" .. EscTok(b.name), "c" .. EscTok(b.cls or "") }
+	for _, cat in ipairs(P.EXPORT_CATS) do
+		local list = ((live and BDPickerDB.focus or b.focus) or {})[cat] or {}
+		local names = {}
+		for _, n in ipairs(list) do names[#names + 1] = EscTok(n) end
+		parts[#parts + 1] = "f" .. cat
+		parts[#parts + 1] = table.concat(names, ",")
+	end
+	for _, r in ipairs((live and BDPickerDB.rules or b.rules) or {}) do
+		if type(r) == "table" and r.name then
+			parts[#parts + 1] = "r" .. (r.kind or "spell")
+			parts[#parts + 1] = EscTok(r.name) .. "," .. tostring(tonumber(r.rarity) or -1) .. "," ..
+				EscTok(r.affix or "不限") .. "," .. tostring(tonumber(r.picks) or 0)
+		end
+	end
+	return table.concat(parts, "|")
+end
+
+function P.DecodeBuildText(text)
+	if type(text) ~= "string" then return nil, "内容是空的" end
+	local src = string.gsub(text, "^%s+", "")
+	src = string.gsub(src, "%s+$", "")
+	if src == "" then return nil, "内容是空的" end
+	if string.sub(src, 1, 4) ~= "BDP2" then return nil, "不是 BDPicker 的构筑串（应以 BDP2 开头）" end
+	local toks = {}
+	for t in string.gmatch(src, "[^|]+") do toks[#toks + 1] = t end
+	if toks[1] ~= "BDP2" then return nil, "版本标记不对" end
+	local out = { name = nil, cls = nil, focus = {}, rules = {} }
+	for _, cat in ipairs(P.EXPORT_CATS) do out.focus[cat] = {} end
+	local i = 2
+	while toks[i] do
+		local t = toks[i]
+		local head = string.sub(t, 1, 1)
+		if head == "b" then
+			out.name = UnescTok(string.sub(t, 2))
+			i = i + 1
+		elseif head == "c" then
+			out.cls = UnescTok(string.sub(t, 2))
+			i = i + 1
+		elseif head == "f" then
+			local cat = string.sub(t, 2)
+			if not out.focus[cat] then out.focus[cat] = {} end
+			local lst = toks[i + 1] or ""
+			for n in string.gmatch(lst, "[^,]+") do
+				if n ~= "" then out.focus[cat][#out.focus[cat] + 1] = UnescTok(n) end
+			end
+			i = i + 2
+		elseif head == "r" then
+			local kind = string.sub(t, 2)
+			local body = toks[i + 1] or ""
+			local name, rarity, affix, picks = string.match(body, "^([^,]*),([^,]*),([^,]*),([^,]*)$")
+			if name and name ~= "" then
+				out.rules[#out.rules + 1] = {
+					kind = (kind == "item") and "item" or "spell",
+					name = UnescTok(name),
+					rarity = tonumber(rarity) or -1,
+					affix = UnescTok(affix or "不限"),
+					picks = tonumber(picks) or 0,
+				}
+			end
+			i = i + 2
+		else
+			i = i + 1
+		end
+	end
+	if not out.name or out.name == "" then return nil, "缺少构筑名字" end
+	return out
+end
+
+function P.UniqueBuildName(base)
+	base = tostring(base or "导入方案")
+	local builds = P.Builds()
+	local exists = {}
+	for _, b in ipairs(builds) do exists[tostring(b.name or "")] = true end
+	if not exists[base] then return base end
+	local n = 2
+	while exists[base .. " · 导入" .. n] do n = n + 1 end
+	return base .. " · 导入" .. n
+end
+
+function P.ImportBuildData(data, mode)
+	if type(data) ~= "table" then return false, "内容解析失败" end
+	local db = BDPickerDB
+	if mode == "build" then
+		if db.builds[db.buildIdx] then
+			db.builds[db.buildIdx].rules = db.rules
+			db.builds[db.buildIdx].focus = db.focus
+		end
+		local entry = {
+			name = P.UniqueBuildName(data.name),
+			cls = data.cls or P.CurrentClassToken(),
+			focus = data.focus or {},
+			rules = data.rules or {},
+		}
+		table.insert(db.builds, entry)
+		for _, cat in ipairs(P.EXPORT_CATS) do
+			if type(entry.focus[cat]) ~= "table" then entry.focus[cat] = {} end
+		end
+		P.OnDBChanged()
+		return true, entry.name
+	end
+	local focus = db.focus
+	if type(focus) ~= "table" then focus = {}; db.focus = focus end
+	local added = 0
+	for _, cat in ipairs(P.EXPORT_CATS) do
+		if type(focus[cat]) ~= "table" then focus[cat] = {} end
+		local seen = {}
+		for _, v in ipairs(focus[cat]) do seen[tostring(v)] = true end
+		for _, n in ipairs((data.focus or {})[cat] or {}) do
+			if not seen[tostring(n)] then
+				focus[cat][#focus[cat] + 1] = n
+				seen[tostring(n)] = true
+				added = added + 1
+			end
+		end
+	end
+	P.OnDBChanged()
+	return true, added
 end
 
 P.CATS = {

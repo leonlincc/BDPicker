@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.24"
+P.VERSION = "2.16.25"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2644,6 +2644,19 @@ function P.BanishMark(name)
 	return st.banished[tostring(name)] and true or false
 end
 
+function P.NoteSpellOwned(card)
+	local nm = card and card._name
+	if not nm then return end
+	local st = P.State
+	if type(st) ~= "table" then return end
+	st.learned = st.learned or {}
+	st.learned[nm] = true
+	local rk = tonumber(card and card.new) or tonumber(card and card.rank) or 0
+	st.knownRank = st.knownRank or {}
+	if rk > 0 and rk > (st.knownRank[nm] or 0) then st.knownRank[nm] = rk end
+	if P.RefreshStrip then pcall(P.RefreshStrip) end
+end
+
 function P.MarkBanished(name)
 	if not name then return end
 	local st = P.State
@@ -2665,6 +2678,11 @@ function P.SpellRank(name)
 				end
 			end
 		end
+	end
+	local st = P.State
+	if type(st) == "table" and type(st.knownRank) == "table" then
+		local r = tonumber(st.knownRank[name])
+		if r and r >= 1 then return r end
 	end
 	local _, s = P.SpellKeyOf(name)
 	if s then
@@ -2688,10 +2706,50 @@ local function fmtNum(v)
 	return string.format("%.1f", v)
 end
 
+function P.AbilByName(name)
+	if not name or name == "" then return nil end
+	local abil = _G.AZS_ABILITIES
+	if type(abil) ~= "table" then return nil end
+	for _, a in ipairs(abil) do
+		if type(a) == "table" then
+			local nm = (AZS_SpellName and a.key and AZS_SpellName(a.key)) or a.key
+			if nm == name or a.key == name or a.name == name then return a end
+		end
+	end
+	return nil
+end
+
+function P.SpellKeyByName(name)
+	if not name or name == "" then return nil end
+	name = tostring(name)
+	local k = P.SpellKeyOf(name)
+	if k then return k end
+	local groups = AZS_GEN and AZS_GEN.spells
+	if type(groups) == "table" then
+		for _, list in pairs(groups) do
+			if type(list) == "table" then
+				for _, sp in ipairs(list) do
+					if type(sp) == "table" then
+						local zh = (P.LStr and P.LStr(sp.name)) or sp.name
+						if zh == name or sp.name == name or sp.key == name then return sp.key end
+					end
+				end
+			end
+		end
+	end
+	local a = P.AbilByName(name)
+	if a and a.key then return a.key end
+	return nil
+end
+
 function P.SpellFactLines(name)
 	local out = {}
-	local key, s = P.SpellKeyOf(name)
-	if not key then return out end
+	local key = P.SpellKeyByName(name)
+	local abil = P.AbilByName(name)
+	local rankNow = 0
+	local _, spNow = P.SpellKeyOf(name)
+	rankNow = tonumber(spNow and spNow.rank) or 0
+	if rankNow <= 0 then rankNow = P.SpellRank(name) or (abil and tonumber(abil.rank)) or 0 end
 
 	local mech = ASAdvisorMechanics and ASAdvisorMechanics.spells and ASAdvisorMechanics.spells[key]
 	if mech then
@@ -2715,20 +2773,32 @@ function P.SpellFactLines(name)
 		out[#out + 1] = { "基础参数：没读到静态法术表（不确定）", 0.55, 0.55, 0.55 }
 	end
 
-	do
-		local rank = tonumber(s and s.rank) or 0
-		local cdmax = tonumber(s and s.cdmax)
-		local head = string.format("当前数值：%d 级", rank)
+	if rankNow > 0 then
+		local head = string.format("当前值：%d 级", rankNow)
+		local _, sp = P.SpellKeyOf(name)
+		local cdmax = tonumber(sp and sp.cdmax)
 		if cdmax then head = head .. " · 冷却上限 " .. fmtNum(cdmax) .. "s" end
 		out[#out + 1] = { head, 0.55, 0.82, 0.14 }
 	end
-	local tip = AZS_SPELLTIPS and AZS_SPELLTIPS[key]
+
+	local tip = key and AZS_SPELLTIPS and AZS_SPELLTIPS[key]
+	local desc = (abil and abil.text and abil.text ~= "") and tostring(abil.text) or nil
 	if tip and tip ~= "" then
+		local first = true
 		for line in string.gmatch(tostring(tip) .. "\n", "(.-)\n") do
-			if line ~= "" then out[#out + 1] = { line, 0.78, 0.78, 0.78 } end
+			if line ~= "" then
+				if first then
+					out[#out + 1] = { "效果描述（游戏实测）：" .. line, 0.78, 0.78, 0.78 }
+					first = false
+				else
+					out[#out + 1] = { line, 0.78, 0.78, 0.78 }
+				end
+			end
 		end
+	elseif desc then
+		out[#out + 1] = { "效果描述：" .. desc, 0.78, 0.78, 0.78 }
 	else
-		out[#out + 1] = { "当前数值：本局还没收到这个技能的实测文本", 0.55, 0.55, 0.55 }
+		out[#out + 1] = { "效果描述：本局还没收到这个技能的文本", 0.55, 0.55, 0.55 }
 	end
 	return out
 end
@@ -2903,14 +2973,19 @@ local function StripTips(entry, idx)
 		0.65, 0.65, 0.65 })
 	local eff = EffectsLine(LegendRow(nm))
 	if eff then
-		table.insert(lines, { eff, 0.84, 0.74, 0.51 })
+		table.insert(lines, { "基础值：" .. eff, 0.84, 0.74, 0.51 })
 	else
-		table.insert(lines, { "初始：这件没有静态数值表（游戏只给当前效果文本）", 0.55, 0.55, 0.55 })
+		table.insert(lines, { "基础值：这件没有静态数值表", 0.55, 0.55, 0.55 })
 	end
 	if g and g.text and g.text ~= "" then
-		table.insert(lines, { "当前：" .. string.gsub(tostring(g.text), " · ", " / "), 0.55, 0.85, 1 })
+		local txt = string.gsub(tostring(g.text), " · ", " / ")
+		table.insert(lines, { "当前值：" .. txt, 0.55, 0.85, 1 })
+		table.insert(lines, { "效果描述：" .. txt, 0.78, 0.78, 0.78 })
 	else
-		table.insert(lines, { "当前：这一局还没拿到", 0.55, 0.55, 0.55 })
+		table.insert(lines, { "当前值：这一局还没拿到", 0.55, 0.55, 0.55 })
+	end
+	if P.BanishMark(nm) then
+		table.insert(lines, { "本局已放逐：这手牌里它被主动放逐掉了", 1, 0.3, 0.3 })
 	end
 	return lines
 end
@@ -3013,29 +3088,12 @@ function P.RefreshStrip()
 			R.right:SetPoint("TOPRIGHT", b, "TOPRIGHT", 0, 0)
 			R.right:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 0, 0)
 			R.right:SetWidth(th)
-			local banned = (e.kind == "spell") and P.BanishMark(e.name)
+			local banned = P.BanishMark(e.name)
 			for _, t in pairs(R) do
 				if banned then t:Show() else t:Hide() end
 			end
 		end
-		if b.lvl then
-			if e.kind == "spell" then
-				local rank = owned and P.SpellRank(e.name) or nil
-				if rank then
-					b.lvl:SetText(tostring(rank))
-					b.lvl:SetTextColor(1, 0.82, 0.25)
-					b.lvl:Show()
-				elseif owned then
-					b.lvl:SetText("1")
-					b.lvl:SetTextColor(1, 0.82, 0.25)
-					b.lvl:Show()
-				else
-					b.lvl:Hide()
-				end
-			else
-				b.lvl:Hide()
-			end
-		end
+		if b.lvl then b.lvl:Hide() end
 		b:Show()
 	end
 	for i = math.min(#order, maxN) + 1, #stripBtns do stripBtns[i]:Hide() end
@@ -3764,7 +3822,11 @@ local function OnCards(msg)
 			local nm = card._name
 			local nw = tonumber(card.new) or 0
 			local rk = tonumber(card.rank) or 0
-			if nm and nw ~= 1 and rk > 0 then state.learned[nm] = true end
+			if nm and rk > 0 then
+				state.knownRank = state.knownRank or {}
+				if rk > (state.knownRank[nm] or 0) then state.knownRank[nm] = rk end
+				if nw ~= 1 then state.learned[nm] = true end
+			end
 		end
 	end
 
@@ -3898,6 +3960,8 @@ function P.NoteRunTick()
 		BDPickerDB.bdWarned = nil
 		BDPickerDB.bdWarnedItem = nil
 		state.banished = {}
+		state.learned = {}
+		state.knownRank = {}
 		state.runT = t or 0
 		P.Log("新的一局：属性统计清零")
 		if P.ResetPickCount then pcall(P.ResetPickCount) end
@@ -4307,7 +4371,7 @@ function P.TryAutoPick(driver)
 			w.idx, P.RarityTxt(w.name, card.rarity), P.HandNamesColored() or "?", ruleLine))
 		state.lastPick = string.format("%d. %s", w.idx, tostring(w.name))
 		P.Recent("选了 " .. state.lastPick)
-		if w.kind == "jewel" then P.NotePicked(card) end
+		if w.kind == "jewel" then P.NotePicked(card) else P.NoteSpellOwned(card) end
 		P.RefreshPanel()
 	end
 	if w.tries >= maxTries then state.waiting = nil end
@@ -4695,6 +4759,17 @@ loader:SetScript("OnEvent", function(self, event, name)
 	BuildUI()
 	if P.BuildSettings then P.BuildSettings() end
 	P.RefreshPanel()
+	if not P._pickHooked and type(_G.AZS_PickCard) == "function" then
+		P._pickHooked = true
+		local origPick = _G.AZS_PickCard
+		_G.AZS_PickCard = function(i)
+			local ok, a, b = pcall(origPick, i)
+			if ok and state.kind == "spell" and state.cards and state.cards[i] then
+				if P.NoteSpellOwned then pcall(P.NoteSpellOwned, state.cards[i]) end
+			end
+			if ok then return a, b end
+		end
+	end
 
 	AZS.On("AZSCARDS", OnCards)
 	AZS.On("AZSEND", function()
@@ -4702,6 +4777,8 @@ loader:SetScript("OnEvent", function(self, event, name)
 		state.cards = {}
 		state.plan = nil
 		state.banished = {}
+		state.learned = {}
+		state.knownRank = {}
 		P.RefreshPanel()
 	end)
 	AZS.On("AZSSPELLS", function()

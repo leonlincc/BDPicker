@@ -1811,7 +1811,7 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 			row.lastChk.label = row.lastChk:CreateFontString(nil, "OVERLAY")
 			P.ApplyFont(row.lastChk.label, 10)
 			row.lastChk.label:SetPoint("LEFT", row.lastChk, "RIGHT", 5, 0)
-			row.lastChk.label:SetText("|cffcccccc最后升级|r")
+			row.lastChk.label:SetText("|cffcccccc兜底升级|r")
 			row.lastChk:SetScript("OnClick", function(self)
 				local r = row._rule
 				if not r then return end
@@ -1822,10 +1822,10 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 			row.lastChk:SetScript("OnEnter", function(self)
 				self.bg:SetTexture(1, 0.82, 0.15, 0.35)
 				P.TipShow(self, {
-					{ "最后升级", 1, 0.86, 0.3 },
+					{ "兜底升级", 1, 0.86, 0.3 },
 					{ "勾上以后，这条规则不参与平时的自动选卡；只有「刷新用不了、只能跳过」的那一手，它才会参与命中判定，",
 						0.8, 0.8, 0.8 },
-					{ "也就是当最后兜底用。没勾就是普通的优先级规则。", 0.8, 0.8, 0.8 },
+					{ "只有刷新用不了、只能跳过时才启用。没勾就是普通的优先级规则。", 0.8, 0.8, 0.8 },
 				})
 			end)
 			row.lastChk:SetScript("OnLeave", function(self)
@@ -1953,7 +1953,7 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 			table.insert(lines, { "卡片同时满足「名字 + 稀有度（可不限）+ 词条（可不限）」时按这条加分。", 0.75, 0.75, 0.75 })
 			table.insert(lines, { "越靠上分越高；多条都能命中时只有最上面那条生效。", 0.75, 0.75, 0.75 })
 			if rule.last then
-				table.insert(lines, { "这条勾了「最后升级」：平时不参与，只有刷新用不了、只能跳过时才兜底。", 1, 0.86, 0.3 })
+				table.insert(lines, { "这条勾了「兜底升级」：平时不参与，只有刷新用不了、只能跳过时才兜底。", 1, 0.86, 0.3 })
 			end
 			P.TipShow(self, lines)
 		end)

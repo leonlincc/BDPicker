@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.15"
+P.VERSION = "2.16.16"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -1204,11 +1204,21 @@ function P.InsertRuleAt(kind, name, beforeIdx)
 		end
 	end
 	if exist then
-		if beforeIdx then
-			local ok = P.MoveRuleTo(exist, beforeIdx)
-			return ok, "moved"
+		if not beforeIdx then
+			local last
+			for i = 1, #rules do
+				if type(rules[i]) == "table" and (rules[i].kind or "spell") == kind then last = i end
+			end
+			if last and last ~= exist then
+				local ok2 = P.MoveRuleTo(exist, last + 1)
+				if ok2 then return true, "moved" end
+			end
+			return true, "same"
 		end
-		return true, "moved"
+		if beforeIdx == exist then return true, "same" end
+		local ok2, why = P.MoveRuleTo(exist, beforeIdx)
+		if ok2 then return true, "moved" end
+		return false, why or "挪不过去"
 	end
 	local r = { kind = kind, name = name, affix = "不限", rarity = -1, picks = 0 }
 	local okE, e = pcall(P.ItemEntry, name)
@@ -1314,13 +1324,21 @@ end
 
 function P.MoveRuleTo(fromIdx, toIdx)
 	local db = BDPickerDB
-	local r, t = db.rules and db.rules[fromIdx], db.rules and db.rules[toIdx]
-	if not r or not t or fromIdx == toIdx then return false end
-	if (r.kind or "spell") ~= (t.kind or "spell") then return false end
-	table.remove(db.rules, fromIdx)
-	table.insert(db.rules, toIdx, r)
+	local rules = db.rules or {}
+	local r = rules[fromIdx]
+	if not r then return false, "起点不存在" end
+	toIdx = tonumber(toIdx)
+	if not toIdx then return false, "落点不存在" end
+	if toIdx < 1 then toIdx = 1 end
+	if toIdx > #rules + 1 then toIdx = #rules + 1 end
+	local t = rules[toIdx]
+	if t and (t.kind or "spell") ~= (r.kind or "spell") then return false, "不能跨类型挪动" end
+	if fromIdx == toIdx then return true, "same" end
+	table.remove(rules, fromIdx)
+	if toIdx > #rules + 1 then toIdx = #rules + 1 end
+	table.insert(rules, toIdx, r)
 	P.OnDBChanged()
-	return true
+	return true, "moved"
 end
 
 function P.RuleView(kind)

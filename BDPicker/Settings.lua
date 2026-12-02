@@ -1354,7 +1354,7 @@ local function DoDrop(d)
 	local ok2, how = P.InsertRuleAt(kind, d.name, beforeIdx)
 	if ok2 then
 		P.Print(string.format("已把 %s 加入优先级规则（%s）", tostring(d.name),
-			how == "moved" and "挪到落点" or "插到落点"))
+			(how == "moved" and "挪到落点") or (how == "same" and "本来就在这一条上") or "插到落点"))
 		if P.Rescore then pcall(P.Rescore) end
 		if S.RefreshBuilds then S.RefreshBuilds() end
 		if S.RefreshRules then S.RefreshRules() end

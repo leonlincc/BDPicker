@@ -223,6 +223,9 @@ local D = {
 	[" 像素，默认 26）。"] = " px, default 26).",
 	["按住这个金色小方块左右拖动即可实时改变；图标放大后主窗卡片区会相应下移。"] = "Drag the gold handle left/right to change it live; the card area moves down as icons grow.",
 	["长按生效，开始拖拽 %s（%s）"] = "Long-press armed, dragging %s (%s)",
+	["已起拖：拖到右侧「优先级规则」列表松手 = 加入规则"] = "Dragging: release over the priority rules list to add it",
+	["已把 %s 加入优先级规则（%s）"] = "Added %s to the priority rules (%s)",
+	["没加上："] = "Could not add: ",
 }
 
 local order = {}

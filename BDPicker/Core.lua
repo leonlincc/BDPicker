@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.13"
+P.VERSION = "2.16.14"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2382,9 +2382,9 @@ local STRIP_GAP = 2
 local STRIP_ICON_ROWS = 2
 local STRIP_MIN_SIZE = 26
 local STRIP_MAX_SIZE = 44
-local STRIP_DEF_SIZE = 26
-local STRIP_TOP = TITLE_Y - 20
-local STRIP_CARDS_GAP = 12
+local STRIP_DEF_SIZE = 32
+local STRIP_TOP = TITLE_Y - 18
+local STRIP_CARDS_GAP = 8
 local PROTECT_H = 4 * MIN_ROW_H + BAR_H
 
 local function StripIconSize()
@@ -2393,8 +2393,32 @@ local function StripIconSize()
 	return math.floor(v + 0.5)
 end
 
+local function StripPerRow()
+	local size = StripIconSize()
+	local w = ((panel and panel:GetWidth()) or PANEL_W) - 14
+	local per = math.floor((w + STRIP_GAP) / (size + STRIP_GAP))
+	if per < 1 then per = 1 end
+	return per
+end
+
+local function StripCount()
+	local n = 0
+	for _, cat in ipairs({ "spell", "ring", "trinket", "amulet" }) do
+		n = n + #(P.FocusList(cat) or {})
+	end
+	return n
+end
+
+local function StripRows()
+	local per = StripPerRow()
+	local rows = math.ceil(StripCount() / per)
+	if rows < 1 then rows = 1 end
+	if rows > STRIP_ICON_ROWS then rows = STRIP_ICON_ROWS end
+	return rows
+end
+
 local function StripHeight()
-	return (StripIconSize() + STRIP_GAP) * STRIP_ICON_ROWS
+	return (StripIconSize() + STRIP_GAP) * StripRows()
 end
 
 local function CardYTop()
@@ -2531,9 +2555,7 @@ function P.RefreshStrip()
 	end
 	if #order == 0 then strip:Hide(); return end
 	local size = StripIconSize()
-	local w = ((panel and panel:GetWidth()) or PANEL_W) - 14
-	local per = math.floor((w + STRIP_GAP) / (size + STRIP_GAP))
-	if per < 1 then per = 1 end
+	local per = StripPerRow()
 	local maxN = per * STRIP_ICON_ROWS
 	strip:SetHeight(StripHeight())
 	strip:Show()

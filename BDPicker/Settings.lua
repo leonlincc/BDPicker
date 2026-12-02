@@ -1218,13 +1218,19 @@ hasCap and ("  |cff66ccff" .. cap .. "|r") or "",
 		local dragging = (S.drag and S.drag.name == data.name)
 		row.bg:SetTexture(1, 1, 1, (dragging and 0.30) or (hot and 0.16 or 0.05))
 		row:SetScript("OnClick", function()
-		ClosePopup()
+			ClosePopup()
+			if S._suppressSelect then S._suppressSelect = nil; return end
 			S.Select(category, data.name)
 		end)
 
 		row:SetScript("OnMouseDown", function()
 			if data.state ~= "build" then return end
+			S._suppressSelect = nil
 			S.StartBuildDrag(category, data.name)
+		end)
+
+		row:SetScript("OnMouseUp", function()
+			if S.drag and S.drag.name == data.name then S.FinishBuildDrag(true) end
 		end)
 		row:SetScript("OnEnter", function(self)
 			self.bg:SetTexture(1, 1, 1, 0.2)
@@ -1266,13 +1272,39 @@ rhint:SetText("|cff888888从上到下 = 优先高→低，第一条命中的生�
 
 local dragWatch
 
-local function FrameHit(f)
-	if not f or not MouseIsOver then return false end
-	local ok, v = pcall(MouseIsOver, f)
-	return (ok and v) and true or false
+local function RectHit(f)
+	if not f or not GetCursorPosition then return false end
+	local ok, cx, cy = pcall(GetCursorPosition)
+	if not ok or type(cx) ~= "number" then return false end
+	local okL, l = pcall(function() return f:GetLeft() end)
+	if not okL or type(l) ~= "number" then return false end
+	local okR, r = pcall(function() return f:GetRight() end)
+	local okT, t = pcall(function() return f:GetTop() end)
+	local okB, b = pcall(function() return f:GetBottom() end)
+	if not (okR and okT and okB) then return false end
+	if type(r) ~= "number" or type(t) ~= "number" or type(b) ~= "number" then return false end
+	local fs = 1
+	local oks, sv = pcall(function() return f:GetEffectiveScale() end)
+	if oks and type(sv) == "number" and sv > 0 then fs = sv end
+	local us = 1
+	if UIParent then
+		local oku, uv = pcall(function() return UIParent:GetEffectiveScale() end)
+		if oku and type(uv) == "number" and uv > 0 then us = uv end
+	end
+	local x, y = cx * (us / fs), cy * (us / fs)
+	return x >= l and x <= r and y <= t and y >= b
 end
 
-local function RulesDropTarget(d)
+local function FrameHit(f)
+	if not f then return false end
+	if MouseIsOver then
+		local ok, v = pcall(MouseIsOver, f)
+		if ok and v then return true end
+	end
+	return RectHit(f)
+end
+
+local function RulesDropTarget()
 	if not ruleList then return nil end
 	local rows = ruleList.rows
 	local firstIdx = math.floor((ruleList.offset or 0) / ROW_H) + 1
@@ -1287,73 +1319,106 @@ local function RulesDropTarget(d)
 	return nil, false
 end
 
+local function DoDrop(d)
+	if not d then return false end
+	local beforeIdx, over = RulesDropTarget()
+	if not over then return false end
+	d.done = true
+	S._suppressSelect = true
+	local kind = P.RuleKind(d.cat)
+	local ok2, how = P.InsertRuleAt(kind, d.name, beforeIdx)
+	if ok2 then
+		P.Print(string.format("已把 %s 加入优先级规则（%s）", tostring(d.name),
+			how == "moved" and "挪到落点" or "插到落点"))
+		if P.Rescore then pcall(P.Rescore) end
+		if S.RefreshBuilds then S.RefreshBuilds() end
+		if S.RefreshRules then S.RefreshRules() end
+	else
+		P.Print("没加上：" .. tostring(how or "未知原因"))
+	end
+	return true
+end
+
+local function EnsureDragHint()
+	if S.dragHint or not frame then return S.dragHint end
+	local h = CreateFrame("Frame", nil, frame)
+	h._noSync = true
+	h:SetPoint("TOP", frame, "TOP", 0, -34)
+	h:SetWidth(420)
+	h:SetHeight(20)
+	h:SetFrameLevel((frame:GetFrameLevel() or 600) + 30)
+	h:EnableMouse(false)
+	h.bg = h:CreateTexture(nil, "BACKGROUND")
+	h.bg:SetAllPoints(h)
+	h.bg:SetTexture(0.35, 0.26, 0.05, 0.95)
+	h.text = h:CreateFontString(nil, "OVERLAY")
+	P.ApplyFont(h.text, 11, "OUTLINE")
+	h.text:SetPoint("CENTER", h, "CENTER", 0, 0)
+	h.text:SetText("|cffffe0a0已起拖：拖到右侧「优先级规则」列表松手 = 加入规则|r")
+	h:Hide()
+	S.dragHint = h
+	return h
+end
+
+function S.FinishBuildDrag(drop)
+	local d = S.drag
+	S.drag = nil
+	if dragWatch then dragWatch:Hide() end
+	if S.dragHint then S.dragHint:Hide() end
+	if d and drop and d.active and not d.done then DoDrop(d) end
+	if S.RefreshBuilds then S.RefreshBuilds() end
+end
+
 function S.BuildDragTick(d)
 	if not d then return end
 
-	local down = false
-	if IsMouseButtonDown then
-		local ok, v = pcall(IsMouseButtonDown, "LeftButton")
-		down = (ok and v) and true or false
-	else
-		down = true
-	end
-
 	local now = (GetTime and GetTime() or 0)
-	if down and not d.active then
+	if not d.active then
 		if now - (d.at or 0) < 0.3 then return end
 		d.active = true
 		if P.TipHide then pcall(P.TipHide) end
 		if P.Log then pcall(P.Log, "长按生效，开始拖拽 %s（%s）", tostring(d.name), tostring(d.cat)) end
+		local h = EnsureDragHint()
+		if h then h:Show() end
 		if S.RefreshBuilds then S.RefreshBuilds() end
 	end
 
-	if d.active and not d.done then
-		local beforeIdx, over = RulesDropTarget(d)
-		if over then
-			d.done = true
-			local kind = P.RuleKind(d.cat)
-			local ok2, how = P.InsertRuleAt(kind, d.name, beforeIdx)
-			if ok2 then
-				P.Print(string.format("已把 %s 加入优先级规则（%s）", tostring(d.name),
-					how == "moved" and "挪到落点" or "插到落点"))
-				if P.Rescore then pcall(P.Rescore) end
-				if S.RefreshBuilds then S.RefreshBuilds() end
-				if S.RefreshRules then S.RefreshRules() end
-			else
-				P.Print("没加上：" .. tostring(how or "未知原因"))
-			end
-			return
-		end
+	if not d.done then DoDrop(d) end
 
-		if buildList then
-			local rows, firstIdx = buildList.rows, math.floor(buildList.offset / ROW_H) + 1
-			for i, r in ipairs(rows) do
-				if r:IsShown() then
-					if FrameHit(r) then
-						local idx = firstIdx + i - 1
-						local target = buildList.items[idx]
-						if target and target.name and target.state == "build" and
-							target.name ~= d.name then
-							if P.MoveFocus(d.cat, d.name, target.name) then
-								S.RefreshBuilds()
-							end
+	if not d.done and buildList then
+		local rows, firstIdx = buildList.rows, math.floor(buildList.offset / ROW_H) + 1
+		for i, r in ipairs(rows) do
+			if r:IsShown() then
+				if FrameHit(r) then
+					local idx = firstIdx + i - 1
+					local target = buildList.items[idx]
+					if target and target.name and target.state == "build" and
+						target.name ~= d.name then
+						if P.MoveFocus(d.cat, d.name, target.name) then
+							S.RefreshBuilds()
 						end
-						break
 					end
+					break
 				end
 			end
 		end
 	end
 
-	if not down then
-		dragWatch:Hide()
-		S.drag = nil
-		if S.RefreshBuilds then S.RefreshBuilds() end
-		if P.OnDBChanged then pcall(P.OnDBChanged) end
+	if IsMouseButtonDown then
+		local ok, v = pcall(IsMouseButtonDown, "LeftButton")
+		if ok and type(v) == "boolean" and v == false then
+			S.FinishBuildDrag(true)
+			return
+		end
+	elseif now - (d.at or 0) > 20 then
+		S.FinishBuildDrag(false)
 	end
+
+	if now - (d.at or 0) > 30 then S.FinishBuildDrag(false) end
 end
 
 S._BuildDragTick = function() return S.BuildDragTick(S.drag) end
+S._FinishBuildDrag = S.FinishBuildDrag
 
 function S.StartBuildDrag(cat, name)
 	if not name then return end
@@ -1374,8 +1439,7 @@ function S.StartBuildDrag(cat, name)
 end
 
 function S.EndBuildDrag()
-	S.drag = nil
-	if dragWatch then dragWatch:Hide() end
+	S.FinishBuildDrag(true)
 end
 
 local ruleDragWatch

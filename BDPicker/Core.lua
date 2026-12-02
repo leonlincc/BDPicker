@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.29"
+P.VERSION = "2.16.30"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2517,7 +2517,7 @@ function P.ResetAcc()
 	BDPickerDB.acc = {}
 end
 
-local tipFrame, tipBody
+local tipFrame, tipBody, tipMeasure
 
 local function EnsureTip()
 	if tipFrame then return tipFrame end
@@ -2539,6 +2539,16 @@ local function EnsureTip()
 		tipFrame:SetBackdropColor(0.06, 0.06, 0.065, 1)
 		tipFrame:SetBackdropBorderColor(0.62, 0.56, 0.46, 1)
 	end
+	tipMeasure = tipFrame:CreateFontString(nil, "OVERLAY")
+	do
+		local obj = _G["AzeriteFont11Outline"]
+		if obj then
+			tipMeasure:SetFontObject(obj)
+		else
+			pcall(function() tipMeasure:SetFont("Fonts\\ARKai_T.ttf", 11, "OUTLINE") end)
+		end
+	end
+	tipMeasure:SetText("")
 	tipBody = tipFrame:CreateFontString(nil, "OVERLAY")
 	do
 
@@ -2566,6 +2576,38 @@ local function EnsureTip()
 	return tipFrame
 end
 
+local function TipPlain(t)
+	t = string.gsub(tostring(t or ""), "|c%x%x%x%x%x%x%x%x", "")
+	t = string.gsub(t, "|r", "")
+	return t
+end
+
+local function TipMeasureWidth(t)
+	if not tipMeasure then return 0 end
+	pcall(function() tipMeasure:SetText(t) end)
+	local ok, w = pcall(function() return tipMeasure:GetStringWidth() end)
+	pcall(function() tipMeasure:SetText("") end)
+	if ok and type(w) == "number" and w > 0 then return w end
+	return 0
+end
+
+local function TipWidthFor(lines)
+	local maxW = 0
+	for _, l in ipairs(lines or {}) do
+		local plain = TipPlain(l[1])
+		if string.find(plain, "基础值", 1, true) or string.find(plain, "当前值", 1, true) then
+			local w = TipMeasureWidth(plain)
+			if w <= 0 then w = #plain * 7 end
+			if w > maxW then maxW = w end
+		end
+	end
+	if maxW <= 0 then return 330 end
+	local width = maxW + 26
+	if width < 200 then width = 200 elseif width > 560 then width = 560 end
+	return width
+end
+P.TipWidthFor = TipWidthFor
+
 local function TipShow(owner, lines)
 	EnsureTip()
 	local out = {}
@@ -2581,7 +2623,9 @@ local function TipShow(owner, lines)
 	end
 	tipBody:SetText(table.concat(out, "\n"))
 
-	local width = 330
+	pcall(function() tipBody:SetWordWrap(true) end)
+	local width = TipWidthFor(lines)
+	P.lastTipWidth = width
 	tipFrame:SetWidth(width)
 	local h = #out * 15 + 16
 	local ok, v = pcall(function() return tipBody:GetStringHeight() end)

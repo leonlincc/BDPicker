@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.44"
+P.VERSION = "2.16.45"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -638,7 +638,7 @@ function P.BDItemSet(token)
 			if e and e.spell then set[P.LegendName(e)] = true end
 		end
 	end
-	local okC, cat = pcall(P.Catalog, "item")
+	local okC, cat = pcall(P.Catalog, "item", token)
 	if okC and type(cat) == "table" then
 		for _, e in ipairs(cat) do
 			if e and e.name then set[tostring(e.name)] = true end
@@ -727,6 +727,10 @@ function P.SanitizeBD()
 	if rS > 0 or rI > 0 then
 		P.OnDBChanged()
 		pcall(Print, string.format("存档纠错：移除 %d 个不属于本职业的技能/规则、%d 个无效物品", rS, rI))
+	end
+	local merged = P.MergeDuplicateRules and (P.MergeDuplicateRules() or 0) or 0
+	if merged > 0 then
+		pcall(Print, string.format("存档纠错：合并 %d 条重复的同一件装备规则", merged))
 	end
 	return rS, rI
 end
@@ -1179,8 +1183,20 @@ function P.BuildItemIndex(token)
 		for _, t in ipairs(cls) do if t == token then return true end end
 		return false
 	end
+	local built = {}
 	local function put(e)
 		local en = e.en
+		if not en or en == "" then return end
+		local id = e.spell and ("L:" .. tostring(e.spell)) or ("I:" .. tostring(en))
+		local have = built[id]
+		if have then
+			if e.icon and not have.icon then have.icon = e.icon end
+			if e.key and not have.key then have.key = e.key end
+			itemIndex[tostring(en)] = have
+			if e.zh and e.zh ~= "" and not have.spell then itemIndex[e.zh] = have end
+			return
+		end
+		built[id] = e
 		local zh = e.zh or ((P.LStr and P.LStr(en)) or en)
 		e.zh = zh
 		if BDPickerDB then
@@ -1199,8 +1215,18 @@ function P.BuildItemIndex(token)
 			end
 		end
 		for _, it in ipairs(gen.amulets or {}) do
-			if allow(it.key) then
-				put({ slot = "amulet", en = it.name, icon = it.icon, key = it.key })
+			local nm = tostring(it.name or "")
+			if nm ~= "" then
+				local _, suffix = string.match(nm, "^(.+)[:：](.+)$")
+				local sk = suffix and P.SpellKeyByName and P.SpellKeyByName(suffix) or nil
+				if sk then
+					if P.ClassHasSpell(sk, token) then
+						local base = string.match(nm, "^(.+)[:：].+$") or nm
+						put({ slot = "amulet", en = base, icon = it.icon, key = it.key, spell = sk })
+					end
+				elseif allow(it.key) then
+					put({ slot = "amulet", en = nm, icon = it.icon, key = it.key })
+				end
 			end
 		end
 	end
@@ -1216,7 +1242,7 @@ function P.BuildItemIndex(token)
 				if o.token == token or o.up == myUp then mine = true; break end
 			end
 		end
-		if mine and spells[row.spell] then
+		if mine and spells[row.spell] and not legendBySpell[row.spell] then
 			local e = { slot = "amulet", en = row.en, icon = row.icon, spell = row.spell }
 			local nm = P.LegendName(e)
 			local zbase = string.match(nm, "^(.+)[:：]")
@@ -1331,6 +1357,29 @@ function P.ItemKnown(name, token)
 	return false
 end
 
+function P.ClassSpellData(token)
+	local g = AZS_GEN and AZS_GEN.spells
+	if type(g) ~= "table" or not token then return nil end
+	return g[token]
+end
+
+function P.ItemVisibleFor(name, token)
+	if not name or name == "" then return false end
+	token = token or P.BDClassToken()
+	if not token then return true end
+	if not P.ClassSpellData(token) then return true end
+	local sk = nil
+	local ok, e = pcall(P.ItemEntry, name)
+	if ok and e and e.spell then
+		sk = e.spell
+	else
+		local _, suffix = string.match(tostring(name), "^(.+)[:：](.+)$")
+		if suffix and P.SpellKeyByName then sk = P.SpellKeyByName(suffix) end
+	end
+	if not sk then return true end
+	return P.ClassHasSpell(sk, token) and true or false
+end
+
 function P.CapKey(name)
 	local e = P.ItemEntry(name)
 	if e and e.spell then return "L:" .. e.spell end
@@ -1346,6 +1395,10 @@ function P.LearnLegendBase(spellKey, realName)
 	if type(db.legendBase) ~= "table" then db.legendBase = {} end
 	if db.legendBase[spellKey] == base then return end
 	db.legendBase[spellKey] = base
+	P.ResetCatalog()
+end
+
+function P.ResetCatalog()
 	itemIndex, itemToken = nil, nil
 end
 
@@ -1694,7 +1747,7 @@ function P.AddRule(kind, name)
 	r.cid = P.CanonId(name, r.lspell)
 	r.name = P.CanonText(name, r.lspell)
 	table.insert(BDPickerDB.rules, r)
-
+	P.MergeDuplicateRules()
 	P.EnsureRulesInBuild()
 	P.OnDBChanged()
 	return true
@@ -1716,6 +1769,7 @@ function P.InsertRuleAt(kind, name, beforeIdx)
 		pos = beforeIdx
 	end
 	table.insert(rules, pos, r)
+	P.MergeDuplicateRules()
 	P.EnsureRulesInBuild()
 	P.OnDBChanged()
 	return true, "added"
@@ -1727,13 +1781,6 @@ function P.RuleDisplayName(r)
 	if r.lspell then return P.CanonText(nil, r.lspell) end
 	if r.cid then return P.CanonText(r.cid) end
 	return P.CanonText(r.name)
-end
-
-function P.ItemPickKey(name, lspell)
-	if lspell and lspell ~= "" then return "item:" .. tostring(lspell) end
-	local okE, e = pcall(P.ItemEntry, tostring(name or ""))
-	if okE and e and e.spell then return "item:" .. tostring(e.spell) end
-	return "item:" .. tostring(name or "")
 end
 
 function P.ItemPickKey(name, lspell)
@@ -1830,6 +1877,42 @@ function P.CopyRule(i)
 	P.OnDBChanged()
 	P.Log("复制规则 #%d → #%d（%s）", i, i + 1, tostring(c.name or c.lspell or "?"))
 	return true, i + 1
+end
+
+function P.RuleKey(r)
+	if type(r) ~= "table" then return "" end
+	return table.concat({ P.RuleId(r), tostring(r.kind or "spell"), tostring(r.affix or ""),
+		tostring(r.rarity or -1), tostring(r.picks or 0), r.last and "1" or "0" }, "|")
+end
+
+function P.MergeDuplicateRules()
+	local db = BDPickerDB
+	if type(db) ~= "table" or type(db.rules) ~= "table" then return 0 end
+	local lists, n = { db.rules }, 0
+	for _, b in ipairs(db.builds or {}) do
+		if type(b) == "table" and type(b.rules) == "table" and b.rules ~= db.rules then
+			lists[#lists + 1] = b.rules
+		end
+	end
+	for _, list in ipairs(lists) do
+		local seen = {}
+		local i = #list
+		while i >= 1 do
+			local r = list[i]
+			if type(r) == "table" and r.name then
+				local k = P.RuleKey(r)
+				if seen[k] then
+					table.remove(list, i)
+					n = n + 1
+				else
+					seen[k] = true
+				end
+			end
+			i = i - 1
+		end
+	end
+	if n > 0 then P.OnDBChanged() end
+	return n
 end
 
 function P.RemoveRule(i)
@@ -2183,93 +2266,81 @@ function P.RarityLabel(v)
 	return string.format("|c%s%s|r", P.RARITY_COLOR[v] or "ffffffff", P.RARITY_CN[v] or "?")
 end
 
-function P.Catalog(kind)
-	local out, seen = {}, {}
-	local function add(entry)
-		local e = seen[entry.name]
-		if e then
-			if entry.group and e.group and e.group ~= entry.group
-				and not string.find(e.group, entry.group, 1, true) then
-				e.group = e.group .. "/" .. entry.group
-			end
-			if not e.icon and entry.icon then e.icon = entry.icon end
-		else
-			seen[entry.name] = entry
-			table.insert(out, entry)
-		end
-	end
-
+function P.Catalog(kind, token)
+	token = token or P.BDClassToken()
 	if kind == "spell" then
+		local out, seen = {}, {}
 		local groups = AZS_GEN and AZS_GEN.spells
-		local token = P.CurrentClassToken()
 		local own = token and groups and groups[token]
+		local function add(s2, tk, group)
+			if type(s2) ~= "table" then return end
+			local key = tostring(s2.key or s2.name or "")
+			if key == "" or seen[key] then return end
+			seen[key] = true
+			table.insert(out, { kind = "spell", name = P.LStr(s2.name), key = s2.key,
+				icon = s2.icon, group = group, hex = P.ClassHex(tk), cid = "S:" .. key })
+		end
 		if own then
 			local cname = P.CurrentClassName()
-			for _, s in ipairs(own) do
-				add({ kind = "spell", name = LStr(s.name), key = s.key, icon = s.icon,
-					group = cname, hex = P.ClassHex(token) })
-			end
+			for _, sp in ipairs(own) do add(sp, token, cname) end
 		elseif groups then
 			for tk, list in pairs(groups) do
-				for _, s in ipairs(list) do
-					add({ kind = "spell", name = LStr(s.name), key = s.key, icon = s.icon,
-						group = ClassName(tk), hex = P.ClassHex(tk) })
-				end
+				for _, sp in ipairs(list or {}) do add(sp, tk, ClassName(tk)) end
 			end
 		end
-	else
-		local function addList(list, group)
-			if not list then return end
-			for _, it in ipairs(list) do
-				add({ kind = "item", name = LStr(it.name), key = it.key, group = group, icon = it.icon })
+		table.sort(out, function(x, y) return tostring(x.name) < tostring(y.name) end)
+		return out
+	end
+	local out, seen = {}, {}
+	for _, cat in ipairs({ "ring", "trinket", "amulet" }) do
+		for _, it in ipairs(P.CatalogCat(cat, token) or {}) do
+			local cid = it.cid or P.CanonId(it.name)
+			if not seen[cid] then
+				seen[cid] = true
+				table.insert(out, it)
 			end
-		end
-		if AZS_GEN then
-			addList(AZS_GEN.jewels, "饰品")
-			addList(AZS_GEN.amulets, "护符")
-		end
-		for name in pairs((BDPickerDB and BDPickerDB.seenItems) or {}) do
-			add({ kind = "item", name = name, group = "已出现" })
 		end
 	end
-
-	table.sort(out, function(a, b) return a.name < b.name end)
+	table.sort(out, function(x, y) return tostring(x.name) < tostring(y.name) end)
 	return out
 end
 
-function P.CatalogCat(cat)
-	if cat == "spell" or not cat then return P.Catalog("spell") end
+function P.CatalogCat(cat, token)
+	if cat == "spell" or not cat then return P.Catalog("spell", token) end
+	token = token or P.BDClassToken()
 	local out, seen = {}, {}
 	local function add(name, icon, group, key, entry)
-		if not name or name == "" or seen[name] then return end
-		seen[name] = true
-		table.insert(out, { kind = "item", name = name, icon = icon, group = group, key = key,
-			cat = cat, spell = entry and entry.spell or nil, en = entry and entry.en or nil })
+		if not name or name == "" then return end
+		local sp = entry and entry.spell or nil
+		if not P.ItemVisibleFor(name, token) then return end
+		local cid = P.CanonId(name, sp)
+		local have = seen[cid]
+		if have then
+			if not have.icon and icon then have.icon = icon end
+			if not have.key and key then have.key = key end
+			return
+		end
+		local row = { kind = "item", name = P.CanonText(name, sp), icon = icon, group = group,
+			key = key, cat = cat, spell = sp, en = entry and entry.en or nil, cid = cid }
+		seen[cid] = row
+		table.insert(out, row)
 	end
-
-	local entries = P.ItemEntries()
-	P.BuildItemIndex()
-	for _, e in ipairs(entries) do
+	for _, e in ipairs(P.ItemEntries(token) or {}) do
 		if e.slot == cat then
 			if e.spell then
-				add(P.LegendName(e), e.icon, "传说护符", nil, e)
+				add(e.en, e.icon, "传说护符", nil, e)
 			else
 				add((P.LStr and P.LStr(e.en)) or e.en, e.icon, P.CatLabel(cat), e.key, e)
 			end
 		end
 	end
-
-	local known = {}
-	for _, e in ipairs(entries) do
-		known[(P.LStr and P.LStr(e.en)) or e.en] = true
-		if e.spell then known[P.LegendName(e)] = true end
-	end
 	for name, slot in pairs((BDPickerDB and BDPickerDB.slotOf) or {}) do
-		if slot == cat and not known[name] and not P.ItemEntry(name) then
-			add(name, P.IconFor("item", name), "已出现")
+		if slot == cat then
+			local okE, e = pcall(P.ItemEntry, name)
+			if not (okE and e) then add(name, P.IconFor("item", name), "已出现") end
 		end
 	end
-	table.sort(out, function(a, b) return tostring(a.name) < tostring(b.name) end)
+	table.sort(out, function(x, y) return tostring(x.name) < tostring(y.name) end)
 	return out
 end
 

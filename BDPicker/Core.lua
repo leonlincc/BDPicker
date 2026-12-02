@@ -3203,6 +3203,19 @@ function P.SpellFactLines(name)
 			if cur.secs and secsNow and cur.secs ~= secsNow then
 				parts[#parts + 1] = "持续 " .. fmtNum(cur.secs) .. "s"
 			end
+		elseif rankNow > 1 and P.ParseSpellText and AZS_SPELLTIPS and AZS_SPELLTIPS[key] then
+			local seen = P.ParseSpellText(AZS_SPELLTIPS[key])
+			if accDmg <= 0 and seen and seen.hit and hitNow and seen.hit ~= hitNow then
+				local pct = hitNow > 0 and (seen.hit / hitNow - 1) * 100 or 0
+				if math.abs(pct) >= 1 then
+					parts[#parts + 1] = "伤害 " .. fmtNum(seen.hit) .. "（" .. (pct > 0 and "+" or "") .. fmtNum(pct) .. "%）"
+				else
+					parts[#parts + 1] = "伤害 " .. fmtNum(seen.hit)
+				end
+			end
+			if seen and seen.radius and radiusNow and seen.radius ~= radiusNow then
+				parts[#parts + 1] = "范围 " .. fmtNum(seen.radius) .. "m"
+			end
 		end
 		local acc = BDPickerDB and BDPickerDB.acc and BDPickerDB.acc[name]
 		if type(acc) == "table" then

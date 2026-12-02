@@ -1199,16 +1199,13 @@ function S.Build()
 		local hasCap = cap ~= "" and cap ~= "不限"
 		local hot = S.selected and S.selected.name == data.name and S.selected.cat == category
 		local hasRule = false
+		local rid = (category == "spell") and ("spell:" .. tostring(data.name))
+			or ("item:" .. tostring(data.id or P.CanonId(data.name)))
 		for _, r in ipairs(BDPickerDB.rules or {}) do
-			if (r.kind or "spell") == P.RuleKind(category) and r.name and
-				((r.name == P.WILD and data.name ~= P.WILD) or
-				 string.find(tostring(data.name), tostring(r.name), 1, true)) then
-				hasRule = true
-				break
-			end
+			if P.RuleId(r) == rid then hasRule = true; break end
 		end
 		local dim = "ffffe0a0"
-		row.text:SetText(string.format("|c%s%s|r%s%s%s", dim, tostring(data.name),
+		row.text:SetText(string.format("|c%s%s|r%s%s%s", dim, tostring(data.label or data.name),
 			data.rank and string.format(" |cff888888Lv%d|r", data.rank) or "",
 hasCap and ("  |cff66ccff" .. cap .. "|r") or "",
 			hasRule and "  |cff88ff88已入规则|r" or ""))
@@ -1235,7 +1232,7 @@ hasCap and ("  |cff66ccff" .. cap .. "|r") or "",
 		row:SetScript("OnEnter", function(self)
 			self.bg:SetTexture(1, 1, 1, 0.2)
 			local lines = {
-				{ tostring(data.name) .. (data.rank and ("  当前 " .. data.rank .. " 级") or ""), 1, 1, 1 },
+				{ tostring(data.label or data.name) .. (data.rank and ("  当前 " .. data.rank .. " 级") or ""), 1, 1, 1 },
 			}
 do
 		table.insert(lines, { "目标：" .. ((hasCap and cap) or "未设置（等于不限制）"), 0.5, 0.85, 1 })

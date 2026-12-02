@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.46"
+P.VERSION = "2.16.47"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -651,6 +651,7 @@ end
 function P.SanitizeBD()
 	local db = BDPickerDB
 	if type(db) ~= "table" then return 0, 0 end
+	if P.CleanStoredNames then pcall(P.CleanStoredNames) end
 	local itemSet = P.BDItemSet()
 	local gen = AZS_GEN
 	if type(gen) ~= "table" or type(gen.spells) ~= "table" then itemSet = nil end
@@ -736,6 +737,10 @@ function P.SanitizeBD()
 	local merged = P.MergeDuplicateRules and (P.MergeDuplicateRules() or 0) or 0
 	if merged > 0 then
 		pcall(Print, string.format("存档纠错：合并 %d 条重复的同一件装备规则", merged))
+	end
+	if P.HarvestLegendBases then
+		local learned = P.HarvestLegendBases() or 0
+		if learned > 0 then pcall(P.Log, "学到 %d 条护符中文基名", learned) end
 	end
 	return rS, rI
 end
@@ -1136,11 +1141,84 @@ end
 
 P.LEGEND_SEPS = { ":", "：", "·", "・" }
 
+function P.HasNonAscii(str)
+	if type(str) ~= "string" then return false end
+	for i = 1, #str do
+		if string.byte(str, i) > 127 then return true end
+	end
+	return false
+end
+
+function P.SepCount(str)
+	if type(str) ~= "string" then return 0 end
+	local n = 0
+	for _, sep in ipairs(P.LEGEND_SEPS) do
+		local from = 1
+		while true do
+			local at = string.find(str, sep, from, true)
+			if not at then break end
+			n = n + 1
+			from = at + #sep
+		end
+	end
+	return n
+end
+
+function P.Utf8Valid(str)
+	if type(str) ~= "string" then return false end
+	local i, n = 1, #str
+	while i <= n do
+		local b = string.byte(str, i)
+		if b < 0x80 then
+			i = i + 1
+		elseif b >= 0xC2 and b <= 0xDF then
+			local c = string.byte(str, i + 1)
+			if not c or c < 0x80 or c > 0xBF then return false end
+			i = i + 2
+		elseif b >= 0xE0 and b <= 0xEF then
+			local c1, c2 = string.byte(str, i + 1), string.byte(str, i + 2)
+			if not c1 or not c2 or c1 < 0x80 or c1 > 0xBF or c2 < 0x80 or c2 > 0xBF then return false end
+			i = i + 3
+		elseif b >= 0xF0 and b <= 0xF4 then
+			local c1, c2, c3 = string.byte(str, i + 1), string.byte(str, i + 2), string.byte(str, i + 3)
+			if not c1 or not c2 or not c3 then return false end
+			if c1 < 0x80 or c1 > 0xBF or c2 < 0x80 or c2 > 0xBF or c3 < 0x80 or c3 > 0xBF then return false end
+			i = i + 4
+		else
+			return false
+		end
+	end
+	return true
+end
+
+function P.NameOk(str)
+	if type(str) ~= "string" or str == "" then return false end
+	if not P.Utf8Valid(str) then return false end
+	if P.SepCount(str) > 1 then return false end
+	return true
+end
+
+function P.TrimSep(str)
+	local nm = tostring(str or "")
+	nm = string.gsub(nm, "^%s+", "")
+	nm = string.gsub(nm, "%s+$", "")
+	for _, sep in ipairs(P.LEGEND_SEPS) do
+		while true do
+			local tail = string.sub(nm, -#sep)
+			if tail ~= sep then break end
+			nm = string.sub(nm, 1, #nm - #sep)
+			nm = string.gsub(nm, "%s+$", "")
+		end
+	end
+	return nm
+end
+
 function P.SplitLegend(name)
 	local nm = tostring(name or "")
 	nm = string.gsub(nm, "^%s+", "")
 	nm = string.gsub(nm, "%s+$", "")
 	if nm == "" then return nil end
+	if P.SepCount(nm) > 1 then return nil end
 	local at, len
 	for _, sep in ipairs(P.LEGEND_SEPS) do
 		local i = string.find(nm, sep, 1, true)
@@ -1158,10 +1236,14 @@ end
 
 function P.LegendName(entry)
 	local db = BDPickerDB
-	local base = db and db.legendBase and entry.spell and db.legendBase[entry.spell]
-	if not base then base = (P.LStr and P.LStr(entry.en)) or entry.en end
-	local zh = P.SpellZhName(entry.spell) or entry.spell
-	return tostring(base) .. ":" .. tostring(zh)
+	local en = entry and entry.en
+	local base = db and db.legendBase and entry and entry.spell and db.legendBase[entry.spell]
+	if not base and db and db.itemNames and en then base = db.itemNames[tostring(en)] end
+	if not base then base = (P.LStr and P.LStr(en or "")) or en end
+	base = P.TrimSep(base)
+	if base == "" then base = tostring(en or "") end
+	local zh = P.SpellZhName(entry and entry.spell) or (entry and entry.spell) or ""
+	return base .. ":" .. tostring(zh)
 end
 
 local function SpellOwners()
@@ -1228,7 +1310,7 @@ function P.BuildItemIndex(token)
 		if mapped == en then mapped = nil end
 		local zh = e.zh or mapped or ((P.LStr and P.LStr(en)) or en)
 		e.zh = zh
-		if BDPickerDB and zh ~= en then
+		if BDPickerDB and zh ~= en and P.Utf8Valid(tostring(zh)) and P.SepCount(tostring(zh)) == 0 then
 			BDPickerDB.itemNames = BDPickerDB.itemNames or {}
 			BDPickerDB.itemNames[tostring(en)] = zh
 		end
@@ -1317,6 +1399,7 @@ function P.ItemMeta(name, lspell)
 		if type(en) ~= "string" or en == "" then return end
 		if type(zh) ~= "string" or zh == "" then return end
 		if en == zh then return end
+		if not P.Utf8Valid(zh) or P.SepCount(zh) > 0 then return end
 		if not BDPickerDB then return end
 		BDPickerDB.itemNames = BDPickerDB.itemNames or {}
 		BDPickerDB.itemNames[en] = zh
@@ -1370,8 +1453,9 @@ function P.CanonText(name, lspell)
 	local m = P.ItemMeta(name, lspell)
 	if not m then return tostring(name or "") end
 	if m.spell then
-		local base = m.zh or m.en or m.spell
-		return tostring(base) .. ":" .. tostring(P.SpellZhName(m.spell) or m.spell)
+		local base = P.TrimSep(m.zh or m.en or m.spell)
+		if base == "" then base = tostring(m.en or m.spell) end
+		return base .. ":" .. tostring(P.SpellZhName(m.spell) or m.spell)
 	end
 	return tostring(m.zh or m.en or name or "")
 end
@@ -1435,6 +1519,150 @@ function P.LearnLegendBase(spellKey, realName)
 	if db.legendBase[spellKey] == base then return end
 	db.legendBase[spellKey] = base
 	P.ResetCatalog()
+end
+
+function P.CleanStoredNames()
+	local db = BDPickerDB
+	if type(db) ~= "table" then return 0 end
+	local n = 0
+	if type(db.itemNames) == "table" then
+		local dead = {}
+		for k, v in pairs(db.itemNames) do
+			if type(k) ~= "string" or type(v) ~= "string" or v == k or not P.NameOk(k)
+				or not P.Utf8Valid(v) or P.SepCount(v) > 0 then
+				dead[#dead + 1] = k
+			end
+		end
+		for i = 1, #dead do db.itemNames[dead[i]] = nil; n = n + 1 end
+	end
+	for _, fld in ipairs({ "slotOf", "icons", "seenItems", "legendBase", "itemZeros" }) do
+		local t = db[fld]
+		if type(t) == "table" then
+			local dead = {}
+			for k in pairs(t) do if not P.NameOk(k) then dead[#dead + 1] = k end end
+			for i = 1, #dead do t[dead[i]] = nil; n = n + 1 end
+		end
+	end
+	local function cleanList(list)
+		if type(list) ~= "table" then return end
+		local i = #list
+		while i >= 1 do
+			if not P.NameOk(list[i]) then
+				table.remove(list, i)
+				n = n + 1
+			end
+			i = i - 1
+		end
+	end
+	local function cleanRoot(root)
+		if type(root) ~= "table" then return end
+		if type(root.focus) == "table" then
+			for _, cat in ipairs(P.EXPORT_CATS) do cleanList(root.focus[cat]) end
+		end
+		if type(root.rules) == "table" then
+			local i = #root.rules
+			while i >= 1 do
+				local r = root.rules[i]
+				if type(r) == "table" and r.name and not P.NameOk(tostring(r.name)) then
+					table.remove(root.rules, i)
+					n = n + 1
+				end
+				i = i - 1
+			end
+		end
+	end
+	cleanRoot(db)
+	if type(db.runSet) == "table" then
+		for _, cat in ipairs(P.EXPORT_CATS) do cleanList(db.runSet[cat]) end
+	end
+	if type(db.offSet) == "table" then
+		for _, cat in ipairs(P.EXPORT_CATS) do cleanList(db.offSet[cat]) end
+	end
+	for _, b in ipairs(db.builds or {}) do
+		if type(b) == "table" and b.focus ~= db.focus then
+			if type(b.focus) == "table" then
+				for _, cat in ipairs(P.EXPORT_CATS) do cleanList(b.focus[cat]) end
+			end
+		end
+		if type(b) == "table" and b.rules ~= db.rules and type(b.rules) == "table" then
+			local i = #b.rules
+			while i >= 1 do
+				local r = b.rules[i]
+				if type(r) == "table" and r.name and not P.NameOk(tostring(r.name)) then
+					table.remove(b.rules, i)
+					n = n + 1
+				end
+				i = i - 1
+			end
+		end
+	end
+	if n > 0 then
+		P.ResetCatalog()
+		P.OnDBChanged()
+		pcall(Print, string.format("存档纠错：清掉 %d 条乱码/重复分隔符的名字", n))
+	end
+	return n
+end
+
+function P.HarvestLegendBases()
+	local db = BDPickerDB
+	if type(db) ~= "table" then return 0 end
+	if not (AZS_GEN and AZS_GEN.spells) or not P.SpellKeyByName then return 0 end
+	P.BuildItemIndex()
+	local learned = 0
+	local function try(nm)
+		if type(nm) ~= "string" or nm == "" then return end
+		if P.SepCount(nm) ~= 1 then return end
+		local base, suffix = P.SplitLegend(nm)
+		if not base or not suffix then return end
+		if not P.HasNonAscii(base) then return end
+		local key = P.SpellKeyByName(suffix)
+		if not key then return end
+		local en
+		for _, row in ipairs(P.LEGEND_AMULETS or {}) do
+			if row.spell == key then en = row.en; break end
+		end
+		if not en then return end
+		local mapped = db.itemNames and db.itemNames[en]
+		if mapped and P.HasNonAscii(mapped) and P.SepCount(tostring(mapped)) == 0 then return end
+		if db.legendBase and db.legendBase[key] == base then return end
+		P.LearnLegendBase(key, nm)
+		learned = learned + 1
+	end
+	for nm in pairs(db.slotOf or {}) do try(nm) end
+	for nm in pairs(db.seenItems or {}) do try(nm) end
+	for nm in pairs(db.icons or {}) do try(nm) end
+	local function scanRules(list)
+		for _, r in ipairs(list or {}) do
+			if type(r) == "table" and (r.kind or "spell") ~= "spell" then try(r.name) end
+		end
+	end
+	scanRules(db.rules)
+	local function scanRoot(root)
+		if type(root) ~= "table" then return end
+		if type(root.focus) == "table" then
+			for _, cat in ipairs(P.EXPORT_CATS) do
+				for _, nm in ipairs(root.focus[cat] or {}) do try(nm) end
+			end
+		end
+		scanRules(root.rules)
+	end
+	scanRoot(db)
+	if type(db.runSet) == "table" then
+		for _, cat in ipairs(P.EXPORT_CATS) do
+			for _, nm in ipairs(db.runSet[cat] or {}) do try(nm) end
+		end
+	end
+	if type(db.offSet) == "table" then
+		for _, cat in ipairs(P.EXPORT_CATS) do
+			for _, nm in ipairs(db.offSet[cat] or {}) do try(nm) end
+		end
+	end
+	for _, b in ipairs(db.builds or {}) do
+		if type(b) == "table" and b.focus ~= db.focus then scanRoot(b) end
+	end
+	if learned > 0 then P.ResetCatalog() end
+	return learned
 end
 
 function P.ResetCatalog()
@@ -1533,10 +1761,13 @@ function P.BuildList(cat)
 		if not name or name == "" then return end
 		local cid = (cat == "spell") and ("S:" .. tostring(name)) or P.CanonId(name)
 		if seen[cid] then return end
+		if cat ~= "spell" and not P.NameOk(tostring(name)) then return end
 		if cat ~= "spell" and not P.ItemVisibleFor(name, P.BDClassToken()) then return end
 		seen[cid] = true
 		table.insert(out, {
-			name = name, rank = P.RunRank(name, cat),
+			name = name, id = cid,
+			label = (cat == "spell") and tostring(name) or P.CanonText(name),
+			rank = P.RunRank(name, cat),
 			icon = P.IconFor(cat == "spell" and "spell" or "item", name),
 			manual = manual, state = P.StateOf(name, cat) or "build",
 		})
@@ -2377,7 +2608,7 @@ function P.CatalogCat(cat, token)
 		end
 	end
 	for name, slot in pairs((BDPickerDB and BDPickerDB.slotOf) or {}) do
-		if slot == cat then
+		if slot == cat and P.NameOk(tostring(name)) then
 			local okE, e = pcall(P.ItemEntry, name)
 			if not (okE and e) then add(name, P.IconFor("item", name), "已出现") end
 		end

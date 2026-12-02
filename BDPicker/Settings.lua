@@ -1261,24 +1261,39 @@ do
 	S.exportBtn, S.importBtn = expBtn, impBtn
 
 	local biFrame
+	local biModal
+
+	local function EnsureBIModal()
+		if biModal or not frame then return biModal end
+		local m = CreateFrame("Frame", "BDPickerBIModal", frame)
+		m._noSync = true
+		m:SetPoint("TOPLEFT", frame, "TOPLEFT", -2, 2)
+		m:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 2, -2)
+		m:EnableMouse(true)
+		m:EnableMouseWheel(true)
+		m:SetFrameStrata("FULLSCREEN_DIALOG")
+		m:SetScript("OnMouseWheel", function() end)
+		m:Hide()
+		biModal = m
+		return m
+	end
+
+	local function HideBI()
+		if biModal then biModal:Hide() end
+		if biFrame then biFrame:Hide() end
+	end
 
 	local function BiFrame()
 		if biFrame then return biFrame end
-		local f = CreateFrame("Frame", nil, UIParent)
+		local f = CreateFrame("Frame", "BDPickerBuildIO", frame or UIParent)
 		f._noSync = true
 		f:SetWidth(600)
 		f:SetHeight(232)
-		f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
-		pcall(function() f:SetFrameStrata("DIALOG") end)
-		pcall(function() f:SetFrameLevel(1200) end)
-		pcall(function() f:Raise() end)
-
-		f.bg = f:CreateTexture(nil, "BACKGROUND")
-		f.bg:SetAllPoints(f)
-		f.bg:SetTexture(0.03, 0.03, 0.04, 0.97)
-		f.edge = f:CreateTexture(nil, "BORDER")
-		f.edge:SetAllPoints(f)
-		f.edge:SetTexture(0.85, 0.7, 0.3, 0.45)
+		f:SetPoint("CENTER", frame or UIParent, "CENTER", 0, 20)
+		f:EnableMouse(true)
+		Skin(f)
+		f:SetBackdropColor(0.02, 0.02, 0.03, 1)
+		f:SetBackdropBorderColor(0.9, 0.78, 0.3, 1)
 
 		f.title = f:CreateFontString(nil, "OVERLAY")
 		P.ApplyFont(f.title, 13, "OUTLINE")
@@ -1309,7 +1324,7 @@ do
 		f.btnA:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -94)
 		f.btnB = MakeButton(f, 150, 20, "只导入技能/物品", function() end)
 		f.btnB:SetPoint("TOPLEFT", f, "TOPLEFT", 176, -94)
-		f.btnC = MakeButton(f, 80, 20, "取消", function() f:Hide() end)
+		f.btnC = MakeButton(f, 80, 20, "取消", function() HideBI() end)
 		f.btnC:SetPoint("TOPLEFT", f, "TOPLEFT", 336, -94)
 
 		f.note = f:CreateFontString(nil, "OVERLAY")
@@ -1336,7 +1351,7 @@ do
 			f.btnA:SetScript("OnClick", function()
 				f.box:SetFocus()
 				pcall(function() f.box:HighlightText() end)
-				P.Print("已全选，Ctrl+C 复制即可（共 %d 个字符）", #tostring(text or ""))
+				P.Print(string.format("已全选，Ctrl+C 复制即可（共 %d 个字符）", #tostring(text or "")))
 			end)
 			f.btnB:Hide()
 			f.btnC.text:SetText("关闭")
@@ -1368,33 +1383,44 @@ do
 			local err
 			text, err = P.ExportBuildText()
 			if not text then
-				P.Print("导出失败：%s", tostring(err or "没有选中的构筑"))
+				P.Print("导出失败：" .. tostring(err or "没有选中的构筑"))
 				return
 			end
 		end
 		local ok, err2 = pcall(function()
 			local f = BiFrame()
 			FillIOText(f, mode, text)
+			local m = EnsureBIModal()
+			if m then
+				m:SetFrameLevel(((frame and frame:GetFrameLevel()) or 600) + 150)
+				m:Show()
+			end
+			f:SetFrameStrata("TOOLTIP")
+			f:SetFrameLevel(700)
+			if f.Raise then pcall(function() f:Raise() end) end
 			f:Show()
 			if mode == "import" then
 				f.box:SetText("")
-				f.box:SetFocus()
+				if f.box.SetFocus then pcall(function() f.box:SetFocus() end) end
+			else
+				if f.box.SetFocus then pcall(function() f.box:SetFocus() end) end
+				pcall(function() f.box:HighlightText() end)
 			end
 		end)
 		if not ok then
-			P.Print("窗口打开失败：%s", tostring(err2))
+			P.Print("窗口打开失败：" .. tostring(err2))
 			if text then
 				P.Print("构筑串如下（请整行复制）：")
 				local i2 = 1
 				while i2 <= #text do
-					P.Print("%s", string.sub(text, i2, i2 + 249))
+					P.Print(string.sub(text, i2, i2 + 249))
 					i2 = i2 + 250
 				end
 			end
 			return
 		end
 		if mode == "export" then
-			P.Print("已生成构筑串（%d 个字符），窗口里已全选，Ctrl+C 即可", #text)
+			P.Print(string.format("已生成构筑串（%d 个字符），窗口里已全选，Ctrl+C 即可", #text))
 		end
 	end
 
@@ -1403,20 +1429,20 @@ do
 		local text = f and f.box:GetText() or ""
 		local data, err = P.DecodeBuildText(text)
 		if not data then
-			P.Print("导入失败：%s", tostring(err or "未知原因"))
+			P.Print("导入失败：" .. tostring(err or "未知原因"))
 			return
 		end
 		local ok, res = P.ImportBuildData(data, mode)
 		if not ok then
-			P.Print("导入失败：%s", tostring(res or "未知原因"))
+			P.Print("导入失败：" .. tostring(res or "未知原因"))
 			return
 		end
 		if mode == "build" then
-			P.Print("已导入构筑「%s」，已追加到构筑列表最后（没有切过去，需要时点它一下）", tostring(res))
+			P.Print(string.format("已导入构筑「%s」，已追加到构筑列表最后（没有切过去，需要时点它一下）", tostring(res)))
 		else
-			P.Print("已把 %s 项技能/物品并进当前构筑的末尾", tostring(res))
+			P.Print(string.format("已把 %s 项技能/物品并进当前构筑的末尾", tostring(res)))
 		end
-		if f then f:Hide() end
+		HideBI()
 		if S.Refresh then S.Refresh() end
 		if S.RefreshBuilds then S.RefreshBuilds() end
 		if S.RefreshRun then S.RefreshRun() end

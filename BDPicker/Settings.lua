@@ -1799,9 +1799,49 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 
 			row.copyBtn = MakeButton(row, 44, 18, "复制", function() end)
 			row.copyBtn:SetPoint("LEFT", row, "LEFT", 514, 0)
+
+			row.lastChk = CreateFrame("Button", nil, row)
+			row.lastChk:SetWidth(16)
+			row.lastChk:SetHeight(16)
+			row.lastChk:SetPoint("LEFT", row, "LEFT", 566, 0)
+			row.lastChk.bg = row.lastChk:CreateTexture(nil, "BACKGROUND")
+			row.lastChk.bg:SetAllPoints(row.lastChk)
+			row.lastChk.bg:SetTexture(1, 1, 1, 0.12)
+			row.lastChk.mark = row.lastChk:CreateTexture(nil, "ARTWORK")
+			row.lastChk.mark:SetPoint("TOPLEFT", row.lastChk, "TOPLEFT", 3, -3)
+			row.lastChk.mark:SetPoint("BOTTOMRIGHT", row.lastChk, "BOTTOMRIGHT", -3, 3)
+			row.lastChk.mark:SetTexture(1, 0.82, 0.15, 0.95)
+			row.lastChk.label = row.lastChk:CreateFontString(nil, "OVERLAY")
+			P.ApplyFont(row.lastChk.label, 10)
+			row.lastChk.label:SetPoint("LEFT", row.lastChk, "RIGHT", 5, 0)
+			row.lastChk.label:SetText("|cffcccccc最后升级|r")
+			row.lastChk:SetScript("OnClick", function(self)
+				local r = row._rule
+				if not r then return end
+				r.last = (r.last == true) and nil or true
+				P.OnDBChanged()
+				S.Refresh()
+			end)
+			row.lastChk:SetScript("OnEnter", function(self)
+				self.bg:SetTexture(1, 0.82, 0.15, 0.35)
+				P.TipShow(self, {
+					{ "最后升级", 1, 0.86, 0.3 },
+					{ "勾上以后，这条规则不参与平时的自动选卡；只有「刷新用不了、只能跳过」的那一手，它才会参与命中判定，",
+						0.8, 0.8, 0.8 },
+					{ "也就是当最后兜底用。没勾就是普通的优先级规则。", 0.8, 0.8, 0.8 },
+				})
+			end)
+			row.lastChk:SetScript("OnLeave", function(self)
+				self.bg:SetTexture(1, 1, 1, 0.12)
+				P.TipHide()
+			end)
 			SyncLevels(row)
 		end
 		row.idx = ridx
+		row._rule = rule
+		if row.lastChk then
+			if rule.last == true then row.lastChk.mark:Show() else row.lastChk.mark:Hide() end
+		end
 		row.num:SetText(idx)
 		row.kind:SetText(rule.kind == "spell" and "|cff66ccff技能|r" or "|cffffcc66装备|r")
 		row.icon:SetTexture(P.IconPath(P.IconFor(rule.kind == "item" and "item" or "spell", rule.name)))
@@ -1897,6 +1937,7 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 		markHover(row.del, ridx)
 		markHover(row.picksBtn, ridx)
 		markHover(row.copyBtn, ridx)
+		if row.lastChk then markHover(row.lastChk, ridx) end
 
 		row:SetScript("OnMouseDown", function(self, button)
 			if button == "LeftButton" then S.StartRuleDrag(self.idx) end
@@ -1914,6 +1955,9 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 			table.insert(lines, { string.format("第 %d 优先级：%s", idx, P.RuleText(rule)), 1, 1, 1 })
 			table.insert(lines, { "卡片同时满足「名字 + 稀有度（可不限）+ 词条（可不限）」时按这条加分。", 0.75, 0.75, 0.75 })
 			table.insert(lines, { "越靠上分越高；多条都能命中时只有最上面那条生效。", 0.75, 0.75, 0.75 })
+			if rule.last then
+				table.insert(lines, { "这条勾了「最后升级」：平时不参与，只有刷新用不了、只能跳过时才兜底。", 1, 0.86, 0.3 })
+			end
 			P.TipShow(self, lines)
 		end)
 		row:SetScript("OnLeave", function(self)
@@ -2290,8 +2334,10 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 		expBtn, impBtn,
 		S.selAddBtn }
 	for _, b in ipairs(tabCats or {}) do table.insert(S.buildOnly, b) end
+	S.affixFixed = { fontLabel, fontMinus, fontVal, fontPlus, gapLabel, gapBox, iconLabel, track, sizeVal }
 	S.affixOnly = { chk1, chk2, chkR, chkS, chkRG, chkSG, maxLabel, minusBtn, maxVal, plusBtn,
 		hint2, hint3, forgetBtn, chkArrow, chkBorder, secHead }
+	for _, w in ipairs(S.affixFixed) do table.insert(S.affixOnly, w) end
 	for _, b in ipairs(S.arrowSw or {}) do table.insert(S.affixOnly, b) end
 	for _, b in ipairs(S.borderSw or {}) do table.insert(S.affixOnly, b) end
 	S.bdList, S.runList, S.catalogList, S.ruleList = bdList, buildList, catalogList, ruleList

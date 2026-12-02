@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.37"
+P.VERSION = "2.16.38"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -431,7 +431,8 @@ function P.ExportBuildText(i)
 		if type(r) == "table" and r.name then
 			parts[#parts + 1] = "r" .. (r.kind or "spell")
 			parts[#parts + 1] = EscTok(r.name) .. "," .. tostring(tonumber(r.rarity) or -1) .. "," ..
-				EscTok(r.affix or "不限") .. "," .. tostring(tonumber(r.picks) or 0)
+				EscTok(r.affix or "不限") .. "," .. tostring(tonumber(r.picks) or 0) .. "," ..
+				(r.last and "1" or "0")
 		end
 	end
 	local plain = table.concat(parts, "|")
@@ -474,7 +475,7 @@ function P.DecodeBuildText(text)
 		elseif head == "r" then
 			local kind = string.sub(t, 2)
 			local body = toks[i + 1] or ""
-			local name, rarity, affix, picks = string.match(body, "^([^,]*),([^,]*),([^,]*),([^,]*)$")
+			local name, rarity, affix, picks, last = string.match(body, "^([^,]*),([^,]*),([^,]*),([^,]*),?([^,]*)$")
 			if name and name ~= "" then
 				out.rules[#out.rules + 1] = {
 					kind = (kind == "item") and "item" or "spell",
@@ -482,6 +483,7 @@ function P.DecodeBuildText(text)
 					rarity = tonumber(rarity) or -1,
 					affix = UnescTok(affix or "不限"),
 					picks = tonumber(picks) or 0,
+					last = (last == "1") and true or nil,
 				}
 			end
 			i = i + 2
@@ -1581,6 +1583,13 @@ function P.RuleId(r)
 	return (r.kind or "spell") .. ":" .. tostring(r.lspell or r.name or "")
 end
 
+function P.SetRuleLast(i, on)
+	local r = BDPickerDB and BDPickerDB.rules and BDPickerDB.rules[i]
+	if not r then return end
+	r.last = on and true or nil
+	P.OnDBChanged()
+end
+
 function P.SetRulePicks(i, n)
 	local r = BDPickerDB.rules[i]
 	if not r then return end
@@ -2140,7 +2149,7 @@ local function AffixHit(kind, card, affix)
 end
 P.AffixHit = AffixHit
 
-function P.RuleBonus(kind, card)
+function P.RuleBonus(kind, card, lastOnly)
 	kind = P.KindOf(kind)
 	local rules = BDPickerDB.rules
 	if not rules or #rules == 0 then return 0, nil end
@@ -2154,6 +2163,8 @@ function P.RuleBonus(kind, card)
 		local r = rules[i]
 		if type(r) == "table" and (r.name or r.lspell) and (r.kind == kind or r.kind == "any") then
 			ord = ord + 1
+			local isLast = (r.last == true)
+			local skipThis = (lastOnly and not isLast) or ((not lastOnly) and isLast)
 
 			local picks = tonumber(r.picks) or 0
 			if picks > 0 and P.RulePicksUsed(r) >= picks then
@@ -2170,7 +2181,7 @@ function P.RuleBonus(kind, card)
 				if not hit and not r.lspell and text ~= "" and kind == "item" and r.name and r.name ~= "" then
 					if string.find(text, r.name, 1, true) then hit = true end
 				end
-				if hit then
+				if hit and not skipThis then
 					local rr = tonumber(r.rarity)
 					if rr == nil or rr < 0 then rr = nil end
 					if rr == nil or rr == cardR then
@@ -2233,6 +2244,7 @@ function P.RuleText(r)
 	if aff and aff ~= "不限" then table.insert(parts, aff) end
 	local picks = tonumber(r.picks) or 0
 	if picks > 0 then table.insert(parts, "选 " .. picks .. " 次") end
+	if r.last then table.insert(parts, "最后升级") end
 	return table.concat(parts, " · ")
 end
 
@@ -4380,6 +4392,10 @@ local function ScoreHand(kind, list)
 		card._score = base + bonus
 		card._rule = ruleIdx
 		card._ruleObj = ruleObj
+		local lastBonus, lastIdx, lastObj = P.RuleBonus(kind, card, true)
+		card._lastRule = lastIdx
+		card._lastRuleObj = lastObj
+		card._lastScore = base + (lastBonus or 0)
 
 		if kind == "jewel" then
 			local blocked, worn, wp, cp = P.AmuletBlock(card)
@@ -4794,12 +4810,27 @@ function P.Plan(dry)
 		if (r.kind or "spell") == wantKind then kindRules = kindRules + 1 end
 	end
 	local hasRules = kindRules > 0
-	local ruleHit = (not fallback) and pickIdx ~= nil and state.cards[pickIdx]._rule ~= nil
-
-	local good = hasRules and pickIdx ~= nil and ruleHit
 
 	local okReroll, whyReroll = P.CanReroll()
 	local okSkip, whySkip = P.CanSkip()
+
+	local lastPick, lastScore, lastHit = nil, nil, false
+	if ruleIdx == nil and okReroll == false and okSkip then
+		for i, card in ipairs(state.cards) do
+			if not card._capped and not card._noReplace and card._lastRule ~= nil
+				and (card._lastScore or 0) >= (db.minScore or 0) then
+				if not lastPick or (card._lastScore or 0) > (lastScore or -1e9) then
+					lastPick, lastScore = i, card._lastScore
+				end
+			end
+		end
+	end
+	if lastPick then
+		pickIdx, pickScore, fallback, lastHit = lastPick, lastScore, false, true
+	end
+
+	local ruleHit = lastHit or ((not fallback) and pickIdx ~= nil and state.cards[pickIdx]._rule ~= nil)
+	local good = hasRules and pickIdx ~= nil and ruleHit
 	local plan = {
 		kind = state.kind, isItem = isItem, best = best, bestScore = bestScore,
 		pickIdx = pickIdx, good = good, hasRules = hasRules, ruleHit = ruleHit,
@@ -4809,7 +4840,7 @@ function P.Plan(dry)
 		rerolls = state.rerollChain or 0,
 		blockedIdx = blockedIdx, blockedWorn = blockedWorn,
 		ruleIdx = ruleIdx, ruleScore = ruleScore, rawIdx = rawIdx,
-		fallback = fallback,
+		fallback = fallback, lastRule = lastHit,
 	}
 	if plan.canReroll == false then plan.canReroll = false end
 	if not hasRules then

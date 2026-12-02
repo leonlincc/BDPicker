@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.21"
+P.VERSION = "2.16.22"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -504,44 +504,104 @@ function P.UniqueBuildName(base)
 	return base .. " · 导入" .. n
 end
 
-function P.ImportBuildData(data, mode)
+function P.SpellInClass(name)
+	local list = P.Catalog("spell")
+	if #list == 0 then return true end
+	for i = 1, #list do
+		if list[i].name == name then return true end
+	end
+	return false
+end
+
+function P.ImportBuildData(data, mode, opts)
 	if type(data) ~= "table" then return false, "内容解析失败" end
+	opts = opts or {}
+	local cats = opts.cats
+	local function On(cat)
+		if type(cats) ~= "table" then return true end
+		return cats[cat] ~= false
+	end
 	local db = BDPickerDB
+	local cur = P.CurrentClassToken()
+	local res = { added = 0, skippedSpell = 0, skippedRules = 0, classBad = false }
+	if data.cls and data.cls ~= "" and cur and data.cls ~= cur then
+		res.classBad = true
+		local okName, cname = pcall(ClassName, data.cls)
+		res.clsName = (okName and cname) or data.cls
+	end
+
 	if mode == "build" then
 		if db.builds[db.buildIdx] then
 			db.builds[db.buildIdx].rules = db.rules
 			db.builds[db.buildIdx].focus = db.focus
 		end
+		local focus = {}
+		for _, cat in ipairs(P.EXPORT_CATS) do
+			focus[cat] = {}
+			local src = (data.focus or {})[cat] or {}
+			if On(cat) then
+				for _, n in ipairs(src) do
+					if cat == "spell" and (res.classBad or not P.SpellInClass(tostring(n))) then
+						res.skippedSpell = res.skippedSpell + 1
+					else
+						focus[cat][#focus[cat] + 1] = n
+					end
+				end
+			end
+		end
+		local rules = {}
+		for _, r in ipairs(data.rules or {}) do
+			local isSpell = (r.kind or "spell") == "spell"
+			local allowed
+			if isSpell then
+				allowed = On("spell") and not res.classBad and P.SpellInClass(tostring(r.name or ""))
+			else
+				allowed = On("ring") or On("trinket") or On("amulet")
+			end
+			if allowed then
+				rules[#rules + 1] = r
+			else
+				res.skippedRules = res.skippedRules + 1
+				if isSpell then res.skippedSpell = res.skippedSpell + 1 end
+			end
+		end
+		local base = data.name
+		if res.classBad then base = tostring(base) .. " · 仅物品" end
 		local entry = {
-			name = P.UniqueBuildName(data.name),
-			cls = data.cls or P.CurrentClassToken(),
-			focus = data.focus or {},
-			rules = data.rules or {},
+			name = P.UniqueBuildName(base),
+			cls = res.classBad and (cur or data.cls) or (data.cls or cur),
+			focus = focus,
+			rules = rules,
 		}
 		table.insert(db.builds, entry)
 		for _, cat in ipairs(P.EXPORT_CATS) do
 			if type(entry.focus[cat]) ~= "table" then entry.focus[cat] = {} end
 		end
+		res.name = entry.name
 		P.OnDBChanged()
-		return true, entry.name
+		return true, res
 	end
+
 	local focus = db.focus
 	if type(focus) ~= "table" then focus = {}; db.focus = focus end
-	local added = 0
 	for _, cat in ipairs(P.EXPORT_CATS) do
 		if type(focus[cat]) ~= "table" then focus[cat] = {} end
 		local seen = {}
 		for _, v in ipairs(focus[cat]) do seen[tostring(v)] = true end
-		for _, n in ipairs((data.focus or {})[cat] or {}) do
-			if not seen[tostring(n)] then
-				focus[cat][#focus[cat] + 1] = n
-				seen[tostring(n)] = true
-				added = added + 1
+		if On(cat) then
+			for _, n in ipairs((data.focus or {})[cat] or {}) do
+				if cat == "spell" and (res.classBad or not P.SpellInClass(tostring(n))) then
+					res.skippedSpell = res.skippedSpell + 1
+				elseif not seen[tostring(n)] then
+					focus[cat][#focus[cat] + 1] = n
+					seen[tostring(n)] = true
+					res.added = res.added + 1
+				end
 			end
 		end
 	end
 	P.OnDBChanged()
-	return true, added
+	return true, res
 end
 
 P.CATS = {

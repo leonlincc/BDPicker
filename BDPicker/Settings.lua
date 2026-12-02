@@ -1266,12 +1266,30 @@ do
 		if biFrame then biFrame:Hide() end
 	end
 
+	BDPickerDB.biCats = BDPickerDB.biCats or { spell = true, ring = true, trinket = true, amulet = true }
+	S.biCats = BDPickerDB.biCats
+
+	local function CatOn(cat)
+		local c = BDPickerDB.biCats
+		if type(c) ~= "table" then return true end
+		return c[cat] ~= false
+	end
+
+	local function SyncChecks()
+		local f = biFrame
+		if not f then return end
+		for cat, b in pairs(f.checks or {}) do
+			local on = CatOn(cat)
+			b.text:SetText((on and "|cff44ff44[√]|r " or "|cff888888[×]|r ") .. P.CatLabel(cat))
+		end
+	end
+
 	local function BiFrame()
 		if biFrame then return biFrame end
 		local f = CreateFrame("Frame", "BDPickerBuildIO", frame or UIParent)
 		f._noSync = true
-		f:SetWidth(600)
-		f:SetHeight(232)
+		f:SetWidth(560)
+		f:SetHeight(124)
 		f:SetPoint("CENTER", frame or UIParent, "CENTER", 0, 20)
 		f:EnableMouse(true)
 		Skin(f)
@@ -1283,17 +1301,10 @@ do
 		f.title:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -12)
 		f.title:SetText("")
 
-		f.tip = f:CreateFontString(nil, "OVERLAY")
-		P.ApplyFont(f.tip, 9)
-		f.tip:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -36)
-		f.tip:SetWidth(568)
-		f.tip:SetJustifyH("LEFT")
-		f.tip:SetText("")
-
 		f.box = CreateFrame("EditBox", nil, f)
-		f.box:SetWidth(568)
+		f.box:SetWidth(528)
 		f.box:SetHeight(24)
-		f.box:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -60)
+		f.box:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -32)
 		f.box:SetAutoFocus(false)
 		pcall(function() f.box:SetMaxLetters(6000) end)
 		P.ApplyFont(f.box, 10)
@@ -1301,21 +1312,27 @@ do
 		f.box.bg = f.box:CreateTexture(nil, "BACKGROUND")
 		f.box.bg:SetAllPoints(f.box)
 		f.box.bg:SetTexture(0, 0, 0, 0.7)
-		f.box:SetScript("OnEscapePressed", function(self) self:ClearFocus(); f:Hide() end)
+		f.box:SetScript("OnEscapePressed", function(self) self:ClearFocus(); HideBI() end)
 
-		f.btnA = MakeButton(f, 150, 20, "导入整个构筑", function() end)
-		f.btnA:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -94)
-		f.btnB = MakeButton(f, 150, 20, "只导入技能/物品", function() end)
-		f.btnB:SetPoint("TOPLEFT", f, "TOPLEFT", 176, -94)
-		f.btnC = MakeButton(f, 80, 20, "取消", function() HideBI() end)
-		f.btnC:SetPoint("TOPLEFT", f, "TOPLEFT", 336, -94)
+		f.checks = {}
+		local cw = 122
+		for i, cat in ipairs(P.EXPORT_CATS) do
+			local b = MakeButton(f, cw, 18, P.CatLabel(cat), function()
+				if type(BDPickerDB.biCats) ~= "table" then
+					BDPickerDB.biCats = { spell = true, ring = true, trinket = true, amulet = true }
+				end
+				BDPickerDB.biCats[cat] = not CatOn(cat)
+				SyncChecks()
+			end)
+			b:SetPoint("TOPLEFT", f, "TOPLEFT", 16 + (i - 1) * (cw + 4), -60)
+			f.checks[cat] = b
+		end
 
-		f.note = f:CreateFontString(nil, "OVERLAY")
-		P.ApplyFont(f.note, 9)
-		f.note:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -126)
-		f.note:SetWidth(568)
-		f.note:SetJustifyH("LEFT")
-		f.note:SetText("")
+		f.btnImp = MakeButton(f, 88, 20, "导入", function() S.ApplyImport("build") end)
+		f.btnImp:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 12)
+
+		f.btnC = MakeButton(f, 80, 20, "关闭", function() HideBI() end)
+		f.btnC:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -108, 12)
 
 		f:Hide()
 		biFrame = f
@@ -1326,32 +1343,18 @@ do
 	local function FillIOText(f, mode, text)
 		if mode == "export" then
 			local cur = P.CurrentBuild()
+			f:SetHeight(124)
 			f.title:SetText(string.format("导出构筑 · |cffffffff%s|r", tostring(cur and cur.name or "?")))
-			f.tip:SetText("|cffffe0a0下面这一串就是整套构筑，复制发给别人就能导入|r")
-			f.note:SetText("|cff888888串里含技能/戒指/饰品/护符 + 优先级规则；不含目标上限。导入只往后面追加，不覆盖现有的|r")
 			f.box:SetText(text or "")
-			f.btnA:Hide()
-			f.btnB:Hide()
-			f.btnC.text:SetText("关闭")
-			f.btnC:ClearAllPoints()
-			f.btnC:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -94)
-			f.btnC:Show()
+			for _, b in pairs(f.checks or {}) do b:Hide() end
+			f.btnImp:Hide()
 		else
+			f:SetHeight(164)
 			f.title:SetText("导入构筑")
-			f.tip:SetText("|cffffe0a0把别人给的构筑串粘到下面（Ctrl+V），再选导入方式|r")
-			f.note:SetText("|cff888888整个构筑 = 新加一套（含它的优先级规则），排在构筑列表最后；只导入技能/物品 = 并进当前构筑末尾，规则不动|r")
 			f.box:SetText("")
-			f.btnA.text:SetText("导入整个构筑")
-			f.btnA:SetScript("OnClick", function() S.ApplyImport("build") end)
-			f.btnB.text:SetText("只导入技能/物品")
-			f.btnB:SetScript("OnClick", function() S.ApplyImport("items") end)
-			f.btnB:ClearAllPoints()
-			f.btnB:SetPoint("TOPLEFT", f, "TOPLEFT", 176, -94)
-			f.btnB:Show()
-			f.btnC.text:SetText("取消")
-			f.btnC:ClearAllPoints()
-			f.btnC:SetPoint("TOPLEFT", f, "TOPLEFT", 336, -94)
-			f.btnC:Show()
+			for _, b in pairs(f.checks or {}) do b:Show() end
+			SyncChecks()
+			f.btnImp:Show()
 		end
 	end
 
@@ -1371,20 +1374,16 @@ do
 			f:SetFrameStrata("FULLSCREEN_DIALOG")
 			f:SetFrameLevel(((frame and frame:GetFrameLevel()) or 600) + 160)
 			local lv = f:GetFrameLevel()
-			for _, b in ipairs({ f.btnA, f.btnB, f.btnC }) do
+			local children = { f.btnImp, f.btnC, f.box }
+			for _, b in pairs(f.checks or {}) do children[#children + 1] = b end
+			for _, b in ipairs(children) do
 				if b and b.SetFrameLevel then pcall(function() b:SetFrameLevel(lv + 8) end) end
 			end
-			if f.box then pcall(function() f.box:SetFrameLevel(lv + 8) end) end
 			if f.Raise then pcall(function() f:Raise() end) end
 			f:EnableMouse(true)
 			f:Show()
-			if mode == "import" then
-				f.box:SetText("")
-				if f.box.SetFocus then pcall(function() f.box:SetFocus() end) end
-			else
-				if f.box.SetFocus then pcall(function() f.box:SetFocus() end) end
-				pcall(function() f.box:HighlightText() end)
-			end
+			if f.box.SetFocus then pcall(function() f.box:SetFocus() end) end
+			if mode == "export" then pcall(function() f.box:HighlightText() end) end
 		end)
 		if not ok then
 			P.Print("窗口打开失败：" .. tostring(err2))
@@ -1399,7 +1398,7 @@ do
 			return
 		end
 		if mode == "export" then
-			P.Print(string.format("已生成构筑串（%d 个字符），窗口里已全选，Ctrl+C 即可", #text))
+			P.Print(string.format("已生成构筑串（%d 个字符），Ctrl+C 即可", #text))
 		end
 	end
 
@@ -1411,15 +1410,28 @@ do
 			P.Print("导入失败：" .. tostring(err or "未知原因"))
 			return
 		end
-		local ok, res = P.ImportBuildData(data, mode)
+		local cats = {}
+		for _, cat in ipairs(P.EXPORT_CATS) do cats[cat] = CatOn(cat) end
+		local ok, res = P.ImportBuildData(data, mode, { cats = cats })
 		if not ok then
 			P.Print("导入失败：" .. tostring(res or "未知原因"))
 			return
 		end
+		if type(res) ~= "table" then res = { added = res } end
+		if res.classBad then
+			P.Print(string.format("这个构筑的技能属于「%s」，不是当前职业：技能和技能规则都没导进去（无法导入），只导了物品",
+				tostring(res.clsName or "其他职业")))
+		end
+		if (res.skippedSpell or 0) > 0 and not res.classBad then
+			P.Print(string.format("有 %d 个技能不属于当前职业，已跳过（无法导入）", res.skippedSpell))
+		end
+		if (res.skippedRules or 0) > 0 then
+			P.Print(string.format("有 %d 条规则因为类别没勾选或职业不符被跳过", res.skippedRules))
+		end
 		if mode == "build" then
-			P.Print(string.format("已导入构筑「%s」，已追加到构筑列表最后（没有切过去，需要时点它一下）", tostring(res)))
+			P.Print(string.format("已导入构筑「%s」，追加到构筑列表最后（没有切过去，需要时点它一下）", tostring(res.name)))
 		else
-			P.Print(string.format("已把 %s 项技能/物品并进当前构筑的末尾", tostring(res)))
+			P.Print(string.format("已把 %d 项技能/物品并进当前构筑的末尾", res.added or 0))
 		end
 		HideBI()
 		if S.Refresh then S.Refresh() end
@@ -1427,6 +1439,7 @@ do
 		if S.RefreshRun then S.RefreshRun() end
 		if S.RefreshRules then S.RefreshRules() end
 	end
+
 
 	local rhead = frame:CreateFontString(nil, "OVERLAY")
 	P.ApplyFont(rhead, 12, "OUTLINE")

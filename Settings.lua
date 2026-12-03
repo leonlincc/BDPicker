@@ -140,6 +140,29 @@ local function MakeCheck(parent, label, getter, setter, w)
 	return b
 end
 
+local function CheckSpan(b)
+	local w = b:GetWidth() or 18
+	local tw = TextW(b.label, 10)
+	return w + 5 + tw + 6
+end
+
+local function FlowChecks(list, y0, gap, rowGap)
+	local x0 = LEFT_X + 4
+	local x, y = x0, y0
+	local maxRight = LEFT_X + 900
+	for _, b in ipairs(list) do
+		local span = CheckSpan(b)
+		if x > x0 and (x + span) > maxRight then
+			x = x0
+			y = y - (rowGap or 28)
+		end
+		b:ClearAllPoints()
+		b:SetPoint("TOPLEFT", frame, "TOPLEFT", x, y)
+		x = x + span + (gap or 0)
+	end
+	return y
+end
+
 local function AttachIcon(parent, size)
 	local t = parent:CreateTexture(nil, "ARTWORK")
 	t:SetWidth(size)
@@ -1998,10 +2021,6 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 
 	local SEC_Y = AffixBottom(ITEM_Y, #P.ITEM_AFFIX_ORDER) - 22
 	local AUTO_Y = SEC_Y - 24
-	local AUTO2_Y = AUTO_Y - 28
-	local COLOR_Y = AUTO2_Y - 30
-	local HINT1_Y = COLOR_Y - 30
-	local HINT2_Y = HINT1_Y - 24
 
 	local secHead = frame:CreateFontString(nil, "OVERLAY")
 	P.ApplyFont(secHead, 11, "OUTLINE")
@@ -2012,23 +2031,18 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 
 	local chk1 = MakeCheck(frame, "自动选技能", function() return BDPickerDB.autoSpell end,
 		function(v) BDPickerDB.autoSpell = v end, 18)
-	chk1:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 4, AUTO_Y)
 
 	local chk2 = MakeCheck(frame, "自动选装备", function() return BDPickerDB.autoItem end,
 		function(v) BDPickerDB.autoItem = v end, 18)
-	chk2:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 150, AUTO_Y)
 
 	local chkR = MakeCheck(frame, "自动刷新", function() return BDPickerDB.autoReroll end,
 		function(v) BDPickerDB.autoReroll = v end, 18)
-	chkR:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 296, AUTO_Y)
 
 	local chkS = MakeCheck(frame, "自动跳过", function() return BDPickerDB.autoSkip end,
 		function(v) BDPickerDB.autoSkip = v end, 18)
-	chkS:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 442, AUTO_Y)
 
 	local chkBanish = MakeCheck(frame, "自动放逐", function() return BDPickerDB.autoBanish end,
 		function(v) BDPickerDB.autoBanish = v end, 18)
-	chkBanish:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 520, AUTO_Y)
 	chkBanish:SetScript("OnEnter", function(self)
 		P.TipShow(self, {
 			{ "自动放逐", 1, 1, 1 },
@@ -2039,18 +2053,15 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 
 	local chkRG = MakeCheck(frame, "刷新用金币", function() return BDPickerDB.rerollUseGold end,
 		function(v) BDPickerDB.rerollUseGold = v end, 18)
-	chkRG:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 4, AUTO2_Y)
 
 	local chkSG = MakeCheck(frame, "跳过用金币", function() return BDPickerDB.skipUseGold end,
 		function(v) BDPickerDB.skipUseGold = v end, 18)
-	chkSG:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 150, AUTO2_Y)
 
 	local chkRow = MakeCheck(frame, "隐藏左下角按钮", function() return BDPickerDB.hideMicroRow end,
 		function(v)
 			BDPickerDB.hideMicroRow = v
 			if BDPicker.ApplyHideMicroRow then pcall(BDPicker.ApplyHideMicroRow) end
 		end, 18)
-	chkRow:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 296, AUTO2_Y)
 	chkRow:SetScript("OnEnter", function(self)
 		BDPicker.TipShow(self, {
 			{ "隐藏左下角按钮", 1, 1, 1 },
@@ -2062,7 +2073,6 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 
 	local chkChat = MakeCheck(frame, "输出到聊天框", function() return BDPickerDB.chatOut ~= false end,
 		function(v) BDPickerDB.chatOut = v end, 18)
-	chkChat:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 600, AUTO_Y)
 	chkChat:SetScript("OnEnter", function(self)
 		P.TipShow(self, {
 			{ "输出到聊天框", 1, 1, 1 },
@@ -2072,6 +2082,18 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 	end)
 	chkChat:SetScript("OnLeave", function() P.TipHide() end)
 
+	local BOOL_LIST = { chk1, chk2, chkR, chkS, chkBanish, chkChat, chkRG, chkSG, chkRow }
+	local BOOL_LAST_Y = FlowChecks(BOOL_LIST, AUTO_Y, 26, 30)
+	local COLOR_Y = BOOL_LAST_Y - 36
+	local NUM_Y = COLOR_Y - 34
+	local HINT1_Y = NUM_Y - 34
+	local HINT2_Y = HINT1_Y - 24
+
+	S.switchList = BOOL_LIST
+	S.layoutY = { auto = AUTO_Y, color = COLOR_Y, num = NUM_Y, hint1 = HINT1_Y }
+	S._flowChecks = FlowChecks
+	S._checkSpan = CheckSpan
+
 	local chkArrow = MakeCheck(frame, "优先技能箭头指示", function() return BDPickerDB.showArrow ~= false end,
 		function(v) BDPickerDB.showArrow = v end, 18)
 	chkArrow:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 4, COLOR_Y)
@@ -2079,7 +2101,7 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 
 	local chkBorder = MakeCheck(frame, "技能选择框体", function() return BDPickerDB.showCardBorder ~= false end,
 		function(v) BDPickerDB.showCardBorder = v end, 18)
-	chkBorder:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 300, COLOR_Y)
+	chkBorder:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 330, COLOR_Y)
 	S.borderSw = MakeColorPicker(frame, chkBorder, COLOR_Y, "borderColor")
 
 	S.syncColors = function()
@@ -2099,13 +2121,13 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 
 	local iconLabel = frame:CreateFontString(nil, "OVERLAY")
 	P.ApplyFont(iconLabel, 10)
-	iconLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 700, COLOR_Y - 4)
+	iconLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 690, NUM_Y - 4)
 	iconLabel:SetText("|cffccccccBD 图标大小|r")
 
 	local track = CreateFrame("Frame", nil, frame)
-	track:SetWidth(120)
+	track:SetWidth(88)
 	track:SetHeight(16)
-	track:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 786, COLOR_Y)
+	track:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 768, NUM_Y)
 	track.bg = track:CreateTexture(nil, "BACKGROUND")
 	track.bg:SetAllPoints(track)
 	track.bg:SetTexture(0, 0, 0, 0.6)
@@ -2174,13 +2196,13 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 
 	local maxLabel = frame:CreateFontString(nil, "OVERLAY")
 	P.ApplyFont(maxLabel, 10)
-	maxLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 296, AUTO2_Y - 4)
+	maxLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 4, NUM_Y - 4)
 	maxLabel:SetText("|cffcccccc每手最多刷新|r")
 	local minusBtn = MakeButton(frame, 18, 18, "-", function()
 		BDPickerDB.rerollMax = math.max(0, (tonumber(BDPickerDB.rerollMax) or 2) - 1)
 		S.Refresh()
 	end)
-	minusBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 396, AUTO2_Y)
+	minusBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 104, NUM_Y)
 	local maxVal = frame:CreateFontString(nil, "OVERLAY")
 	P.ApplyFont(maxVal, 11, "OUTLINE")
 	maxVal:SetPoint("LEFT", minusBtn, "RIGHT", 8, 0)
@@ -2196,14 +2218,14 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 
 	local fontLabel = frame:CreateFontString(nil, "OVERLAY")
 	P.ApplyFont(fontLabel, 10)
-	fontLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 500, AUTO2_Y - 4)
+	fontLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 250, NUM_Y - 4)
 	fontLabel:SetText("|cffcccccc主窗字号|r")
 	local fontMinus = MakeButton(frame, 18, 18, "-", function()
 		BDPickerDB.panelFont = math.max(8, (tonumber(BDPickerDB.panelFont) or 11) - 1)
 		if P.RefreshPanel then P.RefreshPanel() end
 		S.Refresh()
 	end)
-	fontMinus:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 600, AUTO2_Y)
+	fontMinus:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 330, NUM_Y)
 	fontMinus:SetScript("OnEnter", function(self)
 		P.TipShow(self, { { "主窗字号", 1, 1, 1 }, { "主窗里文字的字号（8–16）。行高跟着字号走：字号越大，一行越高、同样高度能显示的组越少。", 0.8, 0.8, 0.8 } })
 	end)
@@ -2228,7 +2250,7 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 
 	local gapLabel = frame:CreateFontString(nil, "OVERLAY")
 	P.ApplyFont(gapLabel, 10)
-	gapLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 720, AUTO2_Y - 4)
+	gapLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 470, NUM_Y - 4)
 	gapLabel:SetText("|cffcccccc自动间隔(秒)|r")
 	local gapBox = CreateFrame("EditBox", nil, frame)
 	gapBox:SetWidth(40)
@@ -2239,7 +2261,7 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 	gapBox:SetTextInsets(4, 4, 0, 0)
 	Skin(gapBox)
 	gapBox:SetBackdropColor(0, 0, 0, 0.6)
-	gapBox:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 806, AUTO2_Y)
+	gapBox:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 566, NUM_Y)
 	gapBox:SetScript("OnEnterPressed", function(self)
 		local n = P.SetStepGap(self:GetText())
 		self:SetText(tostring(n))

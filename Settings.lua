@@ -1815,8 +1815,9 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 			row.lastChk:SetScript("OnClick", function(self)
 				local r = row._rule
 				if not r then return end
-				r.last = (r.last == true) and nil or true
-				P.OnDBChanged()
+				local want = not (r.last == true)
+				P.SetRuleLast(row.idx, want)
+				if want then P.Print("已设为兜底升级：稀有度/词条/次数全部放开，并移到同类规则最末") end
 				S.Refresh()
 			end)
 			row.lastChk:SetScript("OnEnter", function(self)
@@ -1868,7 +1869,14 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 		row.bg:SetTexture(1, 1, 1, dragging and 0.30 or (hot and 0.13 or 0.05))
 		row.rarityBtn.text:SetText(P.RarityLabel(rule.rarity))
 		row.affixBtn.text:SetText(rule.affix or "不限")
+		do
+			local locked = (rule.last == true)
+			row.rarityBtn:SetAlpha(locked and 0.35 or 1)
+			row.affixBtn:SetAlpha(locked and 0.35 or 1)
+			if row.picksBtn then row.picksBtn:SetAlpha(locked and 0.35 or 1) end
+		end
 		row.rarityBtn:SetScript("OnClick", function()
+			if row._rule and row._rule.last == true then return end
 			OpenPopup(row.rarityBtn, P.RarityOptions(), function(v) P.SetRuleRarity(row.idx, v) end)
 		end)
 
@@ -1878,6 +1886,7 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 			row.picksBtn.text:SetText(picks > 0 and tostring(picks) or "∞")
 			row.picksBtn.text:SetTextColor(1, 1, 1)
 			row.picksBtn:SetScript("OnClick", function(self)
+				if row._rule and row._rule.last == true then return end
 				OpenPicksBox(self, row.idx, picks)
 			end)
 			row.picksBtn:SetScript("OnEnter", function(self)
@@ -1914,6 +1923,7 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 			P.TipHide()
 		end)
 		row.affixBtn:SetScript("OnClick", function()
+			if row._rule and row._rule.last == true then return end
 			OpenPopup(row.affixBtn, P.AffixOptions(rule.kind, rule.name), function(v) P.SetRuleAffix(row.idx, v) end)
 		end)
 		row.up:SetScript("OnClick", function() ClosePopup(); P.MoveRule(row.idx, -1) end)

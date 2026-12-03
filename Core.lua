@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.51"
+P.VERSION = "2.16.52"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -6237,6 +6237,24 @@ local key
 		end
 		Print("最近日志：")
 		DumpLog()
+	elseif cmd == "row" then
+		local f, name = P.MicroRowFind()
+		if not f then
+			Print("没找到叫 Achievements / MicroMenu 的按钮，试试 /bdp row 后把这段发我")
+			Print(string.format("名单：%s", table.concat(P.MICRO_ROW_NAMES, " / ")))
+		else
+			local list, fname = P.MicroRowFrames()
+			local ty, shown = "?", "?"
+			pcall(function() if type(f.GetObjectType) == "function" then ty = tostring(f:GetObjectType()) end end)
+			pcall(function() if type(f.IsShown) == "function" then shown = tostring(f:IsShown()) end end)
+			Print(string.format("找到 %s（类型 %s）· 同排 %d 个 · 当前显示=%s",
+				tostring(name), ty, #list, shown))
+			for i, g in ipairs(list) do
+				local gname = "?"
+				pcall(function() gname = g:GetName() or "?" end)
+				Print(string.format("  #%d %s", i, tostring(gname)))
+			end
+		end
 	elseif cmd == "log" then
 		DumpLog()
 	elseif cmd == "pool" then
@@ -6279,6 +6297,105 @@ local key
 	end
 end
 
+local function FrameOk(v)
+	if type(v) ~= "table" then return nil end
+	if type(v.Hide) ~= "function" or type(v.Show) ~= "function" then return nil end
+	return v
+end
+
+P.MICRO_ROW_NAMES = {
+	"Achievements", "AchievementsButton", "AchievementButton", "AchievementMicroButton",
+	"MicroMenu", "MicroMenuBar", "MicroButtonBar", "GameMenuBar",
+}
+
+function P.MicroRowFind()
+	for _, n in ipairs(P.MICRO_ROW_NAMES) do
+		local f = FrameOk(_G[n])
+		if f then return f, n end
+	end
+	local hit, hitName = nil, nil
+	for k, v in pairs(_G) do
+		if type(k) == "string" then
+			local f = FrameOk(v)
+			if f and (string.find(k, "Achievement", 1, true) or string.find(k, "MicroButton", 1, true)) then
+				if not hit or #k < #hitName then hit, hitName = f, k end
+			end
+		end
+	end
+	return hit, hitName
+end
+
+function P.MicroRowFrames()
+	local f, name = P.MicroRowFind()
+	if not f then return {}, nil end
+	local list = { f }
+	local okC, cx, cy = pcall(function() return f:GetCenter() end)
+	local okWH, w, h = pcall(function() return f:GetWidth(), f:GetHeight() end)
+	if not okWH then w, h = nil, nil end
+	local parent
+	do
+		local okP, p = pcall(function() return f:GetParent() end)
+		if okP then parent = p end
+	end
+	if parent and type(parent.GetChildren) == "function" and w and h and w > 8 and h > 8 then
+		local okCh, kids = pcall(function() return { parent:GetChildren() } end)
+		if okCh and type(kids) == "table" then
+			for _, g in ipairs(kids) do
+				if FrameOk(g) and g ~= f then
+					local ok2, gw, gh = pcall(function() return g:GetWidth(), g:GetHeight() end)
+					local ok3, gx, gy = pcall(function() return g:GetCenter() end)
+					if ok2 and ok3 and gw and gh and gx and gy and cx and cy then
+						if math.abs(gw - w) <= 8 and math.abs(gh - h) <= 8 and math.abs(gy - cy) <= h * 0.75 then
+							table.insert(list, g)
+						end
+					end
+				end
+			end
+		end
+	end
+	return list, name
+end
+
+function P.ApplyHideMicroRow()
+	local want = (BDPickerDB and BDPickerDB.hideMicroRow) and true or false
+	if P.rowWatch then
+		if want then pcall(function() P.rowWatch:Show() end) else pcall(function() P.rowWatch:Hide() end) end
+	end
+	if not want then
+		for g in pairs(state.rowHidden or {}) do pcall(function() g:Show() end) end
+		state.rowHidden = {}
+		state.rowHidden = nil
+		state.rowHiddenApplied = false
+		state.rowHideLogged = nil
+		return false
+	end
+	local list, name = P.MicroRowFrames()
+	if #list == 0 then return false end
+	state.rowHidden = state.rowHidden or {}
+	for _, g in ipairs(list) do
+		state.rowHidden[g] = true
+		pcall(function() g:Hide() end)
+	end
+	state.rowHiddenApplied = true
+	if not state.rowHideLogged then
+		state.rowHideLogged = true
+		P.Print(string.format("已隐藏左下角那一排按钮（%d 个，取自 %s）", #list, tostring(name or "?")))
+	end
+	return true
+end
+
+local rowWatch = CreateFrame("Frame")
+P.rowWatch = rowWatch
+rowWatch:Hide()
+local rowElapsed = 0
+rowWatch:SetScript("OnUpdate", function(self, dt)
+	rowElapsed = rowElapsed + (dt or 0)
+	if rowElapsed < 2 then return end
+	rowElapsed = 0
+	if not (BDPickerDB and BDPickerDB.hideMicroRow) then self:Hide(); return end
+	pcall(P.ApplyHideMicroRow)
+end)
+
 SLASH_BDPICKER1 = "/bdp"
 SLASH_BDPICKER2 = "/bdpicker"
 SlashCmdList.BDPICKER = HandleCommand
@@ -6291,6 +6408,7 @@ classWatch:SetScript("OnEvent", function()
 	if P.SanitizeBD then pcall(P.SanitizeBD) end
 	if P.SyncOwnedSpells then pcall(P.SyncOwnedSpells) end
 	if P.Settings and P.Settings.RefreshBuilds then pcall(P.Settings.RefreshBuilds) end
+	if P.ApplyHideMicroRow then pcall(P.ApplyHideMicroRow) end
 end)
 
 local loader = CreateFrame("Frame")
@@ -6323,6 +6441,8 @@ loader:SetScript("OnEvent", function(self, event, name)
 			if ok then return a, b end
 		end
 	end
+
+	if P.ApplyHideMicroRow then pcall(P.ApplyHideMicroRow) end
 
 	AZS.On("AZSCARDS", OnCards)
 	AZS.On("AZSEND", function()

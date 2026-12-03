@@ -2045,6 +2045,21 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 		function(v) BDPickerDB.skipUseGold = v end, 18)
 	chkSG:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 150, AUTO2_Y)
 
+	local chkRow = MakeCheck(frame, "隐藏左下角按钮", function() return BDPickerDB.hideMicroRow end,
+		function(v)
+			BDPickerDB.hideMicroRow = v
+			if BDPicker.ApplyHideMicroRow then pcall(BDPicker.ApplyHideMicroRow) end
+		end, 18)
+	chkRow:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 296, AUTO2_Y)
+	chkRow:SetScript("OnEnter", function(self)
+		BDPicker.TipShow(self, {
+			{ "隐藏左下角按钮", 1, 1, 1 },
+			{ "开：把游戏左下角那一排按钮（含 Achievements 那一排）藏起来，界面更干净。", 0.8, 0.8, 0.8 },
+			{ "关：重新显示。想核对到底藏了谁，输入 /bdp row。", 0.8, 0.8, 0.8 },
+		})
+	end)
+	chkRow:SetScript("OnLeave", function() BDPicker.TipHide() end)
+
 	local chkChat = MakeCheck(frame, "输出到聊天框", function() return BDPickerDB.chatOut ~= false end,
 		function(v) BDPickerDB.chatOut = v end, 18)
 	chkChat:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 600, AUTO_Y)

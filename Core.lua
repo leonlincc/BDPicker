@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.55"
+P.VERSION = "2.16.56"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2193,7 +2193,15 @@ function P.RulePicksUsed(r)
 		end
 		return 0
 	end
-	return tonumber((BDPickerDB.pickCount or {})[P.RuleId(r)]) or 0
+	local pc = (BDPickerDB and BDPickerDB.pickCount) or {}
+	local a = tonumber(pc[P.RuleId(r)]) or 0
+	local b = 0
+	if r.name and r.name ~= "" then
+		local okC, cid = pcall(P.CanonId, r.name, r.lspell)
+		if okC and cid then b = tonumber(pc["item:" .. tostring(cid)]) or 0 end
+	end
+	if b > a then return b end
+	return a
 end
 
 function P.ItemPicks(name)
@@ -2898,6 +2906,7 @@ function P.RuleBonus(kind, card, lastOnly)
 	local name = card._cname or card._name or ""
 	local text = card._matchText or ""
 	local cardR = tonumber(card.rarity) or 0
+	if not lastOnly and type(card) == "table" then card._ruleWhy = nil end
 
 	local total = 0
 	for i = 1, #rules do
@@ -2907,27 +2916,47 @@ function P.RuleBonus(kind, card, lastOnly)
 		end
 	end
 	local ord = 0
+	local why = nil
 	for i = 1, #rules do
 		local r = rules[i]
 		if type(r) == "table" and (r.name or r.lspell) and (r.kind == kind or r.kind == "any") then
 			ord = ord + 1
 			local isLast = (r.last == true)
 			local skipThis = (lastOnly and not isLast) or ((not lastOnly) and isLast)
+			local rn = tostring(r.name or "")
+			local nameLike = false
+			if name ~= "" and rn ~= "" then
+				nameLike = (name == rn) or (string.find(name, rn, 1, true) ~= nil)
+					or (string.find(rn, name, 1, true) ~= nil)
+			end
+			if not nameLike and r.lspell then
+				local rd = P.RuleDisplayName(r)
+				if rd ~= "" and (name == rd or string.find(name, rd, 1, true) ~= nil) then nameLike = true end
+			end
 
 			local picks = tonumber(r.picks) or 0
-			if picks > 0 and P.RulePicksUsed(r) >= picks then
-
+			local used = 0
+			if picks > 0 then used = P.RulePicksUsed(r) end
+			if picks > 0 and used >= picks then
+				if nameLike and not lastOnly then
+					why = string.format("「%s」次数已用 %d/%d", P.RuleDisplayName(r), used, picks)
+				end
 			else
 				local hit = false
 				if r.lspell then
-					hit = (card._lspell == r.lspell)
-				elseif r.name == P.WILD then
+					local cl = card._lspell
+					if cl ~= nil and string.lower(tostring(cl)) == string.lower(tostring(r.lspell)) then
+						hit = true
+					elseif nameLike then
+						hit = true
+					end
+				elseif rn == P.WILD then
 					hit = true
-				elseif r.name and r.name ~= "" and name ~= "" then
-					if string.find(name, r.name, 1, true) then hit = true end
+				elseif rn ~= "" and name ~= "" then
+					if string.find(name, rn, 1, true) then hit = true end
 				end
-				if not hit and not r.lspell and text ~= "" and kind == "item" and r.name and r.name ~= "" then
-					if string.find(text, r.name, 1, true) then hit = true end
+				if not hit and not r.lspell and text ~= "" and kind == "item" and rn ~= "" then
+					if string.find(text, rn, 1, true) then hit = true end
 				end
 				if hit and not skipThis then
 					local rr = tonumber(r.rarity)
@@ -2936,11 +2965,20 @@ function P.RuleBonus(kind, card, lastOnly)
 						if AffixHit(kind, card, r.affix) then
 							return (total - ord + 1) * 10000, ord, r
 						end
+						if nameLike and not lastOnly then
+							why = string.format("「%s」词条不符（要 %s）", P.RuleDisplayName(r), tostring(r.affix))
+						end
+					else
+						if nameLike and not lastOnly then
+							why = string.format("「%s」稀有度不符（要 %s）", P.RuleDisplayName(r),
+								tostring(P.RARITY_CN[rr] or rr))
+						end
 					end
 				end
 			end
 		end
 	end
+	if why and not lastOnly and type(card) == "table" and card._ruleWhy == nil then card._ruleWhy = why end
 	return 0, nil
 end
 
@@ -6010,6 +6048,20 @@ function P.TryAutoPick(driver)
 		P.lastTryReason = string.format("第1次尝试选 #%d %s（%s）", w.idx, tostring(w.name), ok and "已发出" or "失败")
 
 		local ruleLine = P.RuleLine(card, w.lastRule) or "|cff888888规则·无（按综合评分选）|r"
+		local myOrd = tonumber(card._rule)
+		local skipBest = nil
+		for i, c in ipairs(state.cards or {}) do
+			if i ~= w.idx and c._rule then
+				if (not myOrd or c._rule < myOrd) and (not skipBest or c._rule < skipBest._rule) then
+					skipBest = c
+				end
+			end
+		end
+		if skipBest then
+			ruleLine = ruleLine .. string.format("\n|cff888888更高优先没选：%s（规则%d）%s|r",
+				tostring(skipBest._name or "?"), tonumber(skipBest._rule) or 0,
+				skipBest._ruleWhy and ("｜" .. tostring(skipBest._ruleWhy)) or "")
+		end
 		P.Print(string.format("|cff44ff44自动选卡|r #%d %s（%s）\n%s",
 			w.idx, P.RarityTxt(w.name, card.rarity), P.HandNamesColored() or "?", ruleLine))
 		state.lastPick = string.format("%d. %s", w.idx, tostring(w.name))
@@ -6136,6 +6188,30 @@ local function StripCodes(txt)
 end
 P.StripCodes = StripCodes
 
+function P.WhyLast()
+	local cards = (P.State and P.State.cards) or {}
+	if #cards == 0 then
+		P.Print("现在没有牌面数据：先在游戏里开一手卡再输入 /bdp why")
+		return
+	end
+	P.Print(string.format("这一手 %d 张卡的判定：", #cards))
+	for i, c in ipairs(cards) do
+		local bits = {}
+		bits[#bits + 1] = string.format("#%d %s", i, tostring(c._name or c.name or "?"))
+		bits[#bits + 1] = "法术=" .. tostring(c._lspell or "-")
+		bits[#bits + 1] = "稀有=" .. tostring(c.rarity or "-")
+		if c._rule then
+			bits[#bits + 1] = string.format("命中规则%d", tonumber(c._rule) or 0)
+		else
+			bits[#bits + 1] = "没有命中规则"
+		end
+		if c._capped then bits[#bits + 1] = "已达上限" end
+		if c._noReplace then bits[#bits + 1] = "不替换已佩戴" end
+		if c._ruleWhy then bits[#bits + 1] = "原因：" .. tostring(c._ruleWhy) end
+		P.Print(" " .. table.concat(bits, " · "))
+	end
+end
+
 local function Print(msg)
 	local txt = tostring(msg)
 	if P.EN and P.Translate then txt = P.Translate(txt) end
@@ -6257,6 +6333,8 @@ local function HandleCommand(msg)
 			end
 		end
 		P.OnDBChanged()
+	elseif cmd == "why" or cmd == "诊断" then
+		if P.WhyLast then P.WhyLast() else Print("诊断未加载") end
 	elseif cmd == "cap" then
 		local name, field, val = string.match(rest, "(%S+)%s+(%S+)%s+(%S+)")
 local key

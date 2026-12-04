@@ -20,9 +20,13 @@ BDPicker 读取游戏自己下发的 `AZSCARDS` 报文，按你自己设的优�
 - **长按拖动排序** —— 规则行按住 0.3 秒即可拖动改优先级，也能用 ↑↓。
 - **主界面** —— 可拖动、可缩放的悬浮面板，带 `Min` / `Close` 按钮，`/bdp show` 可重新打开。
 
-<img width="1977" height="1440" alt="image" src="https://github.com/user-attachments/assets/cf5b4638-aacc-4c68-9ff3-0ad2e54a47d7" />
-<img width="969" height="330" alt="image" src="https://github.com/user-attachments/assets/00352b0f-92a9-4b91-83ff-8771758c56f8" />
-<img width="975" height="330" alt="image" src="https://github.com/user-attachments/assets/faed570b-4591-4b9f-869c-093ef12948ca" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/f1dd4196-8929-4443-aefd-2ee4c1e9a49b" />
+
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/8317b2f2-af05-4294-8f00-69f7e8d58211" />
+<img width="528" height="250" alt="image" src="https://github.com/user-attachments/assets/e55fa944-67b7-4d8a-88a0-9492fad13181" />
+
+
+
 
 这是挂机通宵的战绩：
 <img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/1d28ddcd-a011-4e98-b6d3-7970245744d0" />

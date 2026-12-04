@@ -1275,9 +1275,9 @@ do
 	buildList.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, -460)
 
 	local expBtn = MakeButton(frame, 118, 20, "导出构筑", function() S.BuildIOOpen("export") end)
-	expBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, -660)
+	expBtn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", LEFT_X, 14)
 	local impBtn = MakeButton(frame, 118, 20, "导入构筑", function() S.BuildIOOpen("import") end)
-	impBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 132, -660)
+	impBtn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", LEFT_X + 132, 14)
 	S.exportBtn, S.importBtn = expBtn, impBtn
 
 	local biFrame
@@ -2308,7 +2308,48 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 		end
 		P.OnDBChanged()
 	end)
-	resetBtn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", RIGHT_X, 14)
+	resetBtn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", LEFT_X + 264, 14)
+
+	local rulesBtn = MakeButton(frame, 92, 20, "刷新当前规则", function(self)
+		if not P.RulesDirtyNow() then
+			P.Print("规则没有改动，不需要刷新")
+			return
+		end
+		P.ApplyRulesNow(false)
+		P.RuleSnap.btnHidden = true
+		if S.RefreshRulesBtn then S.RefreshRulesBtn() end
+	end)
+	rulesBtn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", LEFT_X + 366, 14)
+	rulesBtn:SetScript("OnEnter", function(self)
+		self:SetBackdropBorderColor(0.9, 0.8, 0.3, 1)
+		P.TipShow(self, {
+			{ "刷新当前规则", 1, 1, 1 },
+			{ "改规则默认不马上生效：只写进方案，选卡仍按上一份。", 0.8, 0.8, 0.8 },
+			{ "点这个按钮，本局立刻按新规则选卡；点完按钮就会消失。", 0.8, 0.8, 0.8 },
+			{ "不点也行：下一局开始时会自动用上新规则。", 0.75, 0.75, 0.75 },
+		})
+	end)
+	rulesBtn:SetScript("OnLeave", function(self)
+		self:SetBackdropBorderColor(0.32, 0.32, 0.32, 1)
+		P.TipHide()
+	end)
+	S.rulesBtn = rulesBtn
+	S.RefreshRulesBtn = function()
+		if not rulesBtn then return end
+		local st = P.RuleSnap or {}
+		if st.dirty then
+			rulesBtn:Show()
+			rulesBtn:SetAlpha(1)
+			rulesBtn.text:SetText("|cffffe08a刷新当前规则|r")
+		elseif st.btnHidden then
+			rulesBtn:Hide()
+		else
+			rulesBtn:Show()
+			rulesBtn:SetAlpha(0.4)
+			rulesBtn.text:SetText("刷新当前规则")
+		end
+	end
+	S.RefreshRulesBtn()
 
 	local forgetBtn = MakeButton(frame, 110, 20, "清空词条学习", function()
 		BDPickerDB.pools = {}
@@ -2316,10 +2357,10 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 		P.OnDBChanged()
 		P.Print("词条学习记录已清空")
 	end)
-	forgetBtn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", RIGHT_X + 96, 14)
+	forgetBtn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", LEFT_X + 472, 14)
 
 	local doneBtn = MakeButton(frame, 88, 20, "关闭", function() ClosePopup(); frame:Hide() end)
-	doneBtn:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -26, 16)
+	doneBtn:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -26, 14)
 
 	local grip = CreateFrame("Button", nil, frame)
 	grip._noSync = true
@@ -2613,6 +2654,7 @@ if not capsName and capsTitle then
 	end
 	toggleGrid(S.skillGrid, showAffix)
 	toggleGrid(S.itemGrid, showAffix)
+	if S.RefreshRulesBtn then S.RefreshRulesBtn() end
 
 	for _, c in ipairs(checks) do
 		local vis = c.getter and showAffix

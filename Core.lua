@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.53"
+P.VERSION = "2.16.54"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2373,14 +2373,108 @@ function P.CycleAffix(i)
 	P.OnDBChanged()
 end
 
+local RSN = { snap = nil, sig = "", ref = nil, dirty = false, note = false, btnHidden = false }
+P.RuleSnap = RSN
 P.refreshers = {}
 function P.RegisterRefresh(fn) table.insert(P.refreshers, fn) end
+
+local function CopyRules(src)
+	local out = {}
+	for i, r in ipairs(src or {}) do
+		if type(r) == "table" then
+			local c = {}
+			for k, v in pairs(r) do c[k] = v end
+			out[i] = c
+		end
+	end
+	return out
+end
+
+function P.RulesSignature(list)
+	local parts = {}
+	for i, r in ipairs(list or {}) do
+		if type(r) == "table" then
+			parts[i] = table.concat({
+				tostring(r.kind), tostring(r.name), tostring(r.lspell), tostring(r.cid),
+				tostring(r.rarity), tostring(r.affix), tostring(r.picks), tostring(r.last == true),
+			}, "\2")
+		end
+	end
+	return table.concat(parts, "\3")
+end
+
+function P.IsRunLive()
+	local run = AZS_RUN
+	local ph = run and run.ph
+	return ph == "playing" or ph == "paused"
+end
+
+function P.ActiveRules()
+	local db = BDPickerDB
+	local rules = (db and type(db.rules) == "table") and db.rules or nil
+	if not rules then return {} end
+	if not P.IsRunLive() then return rules end
+	if type(RSN.snap) ~= "table" or RSN.ref ~= rules then P.InitRulesSnap() end
+	return (type(RSN.snap) == "table" and RSN.snap) or rules
+end
+
+function P.InitRulesSnap()
+	local db = BDPickerDB
+	if type(db) ~= "table" or type(db.rules) ~= "table" then return end
+	if type(RSN.snap) == "table" and RSN.ref == db.rules then return end
+	RSN.ref = db.rules
+	RSN.snap = CopyRules(db.rules)
+	RSN.sig = P.RulesSignature(RSN.snap)
+	RSN.dirty = false
+end
+
+function P.RulesDirtyNow()
+	local db = BDPickerDB
+	if type(db) ~= "table" or type(db.rules) ~= "table" then return false end
+	if type(RSN.snap) ~= "table" then return false end
+	if RSN.ref ~= db.rules then return false end
+	return (P.RulesSignature(db.rules) ~= tostring(RSN.sig or ""))
+end
+
+function P.ApplyRulesNow(quiet)
+	local db = BDPickerDB
+	if type(db) ~= "table" or type(db.rules) ~= "table" then return false end
+	RSN.ref = db.rules
+	RSN.snap = CopyRules(db.rules)
+	RSN.sig = P.RulesSignature(RSN.snap)
+	RSN.dirty = false
+	RSN.note = nil
+	RSN.btnHidden = nil
+	if not quiet then
+		P.Print("已刷新当前规则：本局立刻按新规则选卡（%d 条）", #RSN.snap)
+	end
+	P.OnDBChanged()
+	return true
+end
+
 function P.OnDBChanged()
 
 	local db = BDPickerDB
 	if db and type(db.builds) == "table" and db.builds[db.buildIdx] and type(db.rules) == "table" then
 		db.builds[db.buildIdx].rules = db.rules
 		db.builds[db.buildIdx].focus = db.focus
+	end
+	if db and type(db.rules) == "table" then
+		if RSN.ref ~= db.rules then
+			RSN.ref = db.rules
+			RSN.snap = CopyRules(db.rules)
+			RSN.sig = P.RulesSignature(RSN.snap)
+			RSN.dirty = false
+			RSN.note = nil
+			RSN.btnHidden = nil
+		else
+			local dirty = P.RulesDirtyNow()
+			if dirty and not RSN.dirty and not RSN.note then
+				RSN.note = true
+				P.Print("规则已改动，但还没生效：设置页点「刷新当前规则」立刻生效，或等下一局自动生效")
+			end
+			RSN.dirty = dirty
+		end
 	end
 	for _, fn in ipairs(P.refreshers) do if fn then pcall(fn) end end
 	if P.RefreshPanel then pcall(P.RefreshPanel) end
@@ -2799,13 +2893,19 @@ P.AffixHit = AffixHit
 
 function P.RuleBonus(kind, card, lastOnly)
 	kind = P.KindOf(kind)
-	local rules = BDPickerDB.rules
+	local rules = P.ActiveRules()
 	if not rules or #rules == 0 then return 0, nil end
 	local name = card._cname or card._name or ""
 	local text = card._matchText or ""
 	local cardR = tonumber(card.rarity) or 0
 
-	local total = P.RuleCount(kind)
+	local total = 0
+	for i = 1, #rules do
+		local rr0 = rules[i]
+		if type(rr0) == "table" and (rr0.name or rr0.lspell) and (rr0.kind == kind or rr0.kind == "any") then
+			total = total + 1
+		end
+	end
 	local ord = 0
 	for i = 1, #rules do
 		local r = rules[i]
@@ -5414,6 +5514,7 @@ function P.NoteRunTick()
 		state.prevRR, state.prevBn, state.prevGold = nil, nil, nil
 		state.skipRewardPrev = nil
 		P.ResetStatSnapshot()
+		if P.ApplyRulesNow then pcall(P.ApplyRulesNow, true) end
 		state.learned = {}
 		state.knownRank = {}
 		state.itemPicks = {}
@@ -5545,7 +5646,7 @@ P.SCORE_NEED = { spell = 6, ring = 2, trinket = 2, amulet = 1 }
 
 function P.RuleCats()
 	local seen, cnt = {}, { spell = 0, ring = 0, trinket = 0, amulet = 0 }
-	for _, r in ipairs((BDPickerDB and BDPickerDB.rules) or {}) do
+	for _, r in ipairs(P.ActiveRules()) do
 		local nm = tostring(r.name or "")
 		if nm ~= "" then
 			local cat = "spell"
@@ -5618,7 +5719,7 @@ function P.Plan(dry)
 
 	local wantKind = isItem and "item" or "spell"
 	local kindRules = 0
-	for _, r in ipairs(db.rules or {}) do
+	for _, r in ipairs(P.ActiveRules()) do
 		if (r.kind or "spell") == wantKind then kindRules = kindRules + 1 end
 	end
 	local hasRules = kindRules > 0
@@ -6417,6 +6518,7 @@ loader:SetScript("OnEvent", function(self, event, name)
 	if name ~= ADDON then return end
 	self:UnregisterEvent("ADDON_LOADED")
 	P.EnsureDB()
+	if P.InitRulesSnap then pcall(P.InitRulesSnap) end
 
 	P.SyncClass()
 	if P.SanitizeBD then pcall(P.SanitizeBD) end

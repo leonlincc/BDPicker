@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.54"
+P.VERSION = "2.16.55"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -2446,7 +2446,7 @@ function P.ApplyRulesNow(quiet)
 	RSN.note = nil
 	RSN.btnHidden = nil
 	if not quiet then
-		P.Print("已刷新当前规则：本局立刻按新规则选卡（%d 条）", #RSN.snap)
+		P.Print("当前BD已经更新")
 	end
 	P.OnDBChanged()
 	return true
@@ -4983,10 +4983,16 @@ function P.UpdateStatSnapshot()
 	local rr = tonumber(state.rr)
 	local bn = tonumber(state.bn)
 	if rr == nil then return end
-	local handR = tonumber(state.handRR) or rr
-	local totalR = math.max(handR, tonumber(BDPickerDB.maxRr) or 1)
-	local usedR = handR - rr + (tonumber(state.goldRerolls) or 0)
-	if usedR < 0 then usedR = 0 end
+	local learned = tonumber(BDPickerDB.maxRr) or 1
+	local handR = tonumber(state.handRR)
+	if handR == nil then handR = rr end
+	if handR < 0 then handR = 0 end
+	local usedFree = handR - rr
+	if usedFree < 0 then usedFree = 0 end
+	if rr <= 0 then usedFree = handR end
+	local totalR = handR
+	if totalR <= 0 then totalR = learned end
+	local usedR = usedFree + (tonumber(state.goldRerolls) or 0)
 	local totalB = math.max(tonumber(BDPickerDB.maxBn) or 0, bn or 0)
 	local usedB = totalB - (bn or 0)
 	if usedB < 0 then usedB = 0 end
@@ -5003,6 +5009,7 @@ end
 
 function P.UpdateStats()
 	if not panel or not panel._stats then return end
+	if tonumber(state.rr) ~= nil then pcall(P.UpdateStatSnapshot) end
 	local usedR, totalR = tonumber(state.statRUsed), tonumber(state.statRTotal)
 	local usedB, totalB = tonumber(state.statBUsed), tonumber(state.statBTotal)
 	if usedR == nil or usedB == nil then

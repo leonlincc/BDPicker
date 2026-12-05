@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.50"
+P.VERSION = "2.16.56"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -652,6 +652,8 @@ function P.SanitizeBD()
 	local db = BDPickerDB
 	if type(db) ~= "table" then return 0, 0 end
 	if P.CleanStoredNames then pcall(P.CleanStoredNames) end
+	if P.CoerceLastRules then pcall(P.CoerceLastRules) end
+	if P.ResetStatSnapshot then pcall(P.ResetStatSnapshot) end
 	local itemSet = P.BDItemSet()
 	local gen = AZS_GEN
 	if type(gen) ~= "table" or type(gen.spells) ~= "table" then itemSet = nil end
@@ -1871,6 +1873,7 @@ function P.SetState(name, cat, st)
 		return false
 	end
 	P.Log("构筑状态[%s] %s = %s", tostring(cat), tostring(name), tostring(P.STATE_LABEL[st] or st))
+	if st == "build" and not P._inEnsureBuild then P.EnsureRuleFor(cat, name) end
 	return true
 end
 
@@ -1970,6 +1973,7 @@ function P.CatOfRule(r)
 end
 
 function P.EnsureRulesInBuild()
+	P._inEnsureBuild = true
 	local db = BDPickerDB
 	if not db or type(db.rules) ~= "table" then return 0 end
 	local fixed = 0
@@ -1986,8 +1990,25 @@ function P.EnsureRulesInBuild()
 			end
 		end
 	end
+	P._inEnsureBuild = nil
 	if fixed > 0 then P.OnDBChanged() end
 	return fixed
+end
+
+function P.EnsureRuleFor(cat, name)
+	if not name or name == "" then return false end
+	local db = BDPickerDB
+	if not db or type(db.rules) ~= "table" then return false end
+	local kind = (cat == "spell") and "spell" or "item"
+	local okE, e = pcall(P.ItemEntry, name)
+	local lspell = (okE and e and e.spell) or nil
+	local wanted = (kind == "spell") and ("spell:" .. tostring(name))
+		or ("item:" .. P.CanonId(name, lspell))
+	for _, r in ipairs(db.rules) do
+		if type(r) == "table" and P.RuleId(r) == wanted then return false end
+	end
+	P.AddRule(kind, name)
+	return true
 end
 
 function P.AddToRun(name, cat)
@@ -1996,6 +2017,7 @@ function P.AddToRun(name, cat)
 	if P.InFocus(name, cat) then return false end
 	table.insert(FocusList(cat), name)
 	P.Log("加入构筑[%s] %s", tostring(cat), tostring(name))
+	P.EnsureRuleFor(cat, name)
 	return true
 end
 
@@ -2108,10 +2130,47 @@ function P.RuleId(r)
 end
 
 function P.SetRuleLast(i, on)
-	local r = BDPickerDB and BDPickerDB.rules and BDPickerDB.rules[i]
+	local db = BDPickerDB
+	local r = db and db.rules and db.rules[i]
 	if not r then return end
-	r.last = on and true or nil
+	if on then
+		r.last = true
+		r.rarity = -1
+		r.affix = "不限"
+		r.picks = 0
+		i = P.MoveRuleToEnd(i) or i
+	else
+		r.last = nil
+	end
 	P.OnDBChanged()
+	return i
+end
+
+function P.MoveRuleToEnd(i)
+	local rules = BDPickerDB and BDPickerDB.rules
+	local r = rules and rules[i]
+	if not r then return i end
+	local kind = r.kind or "spell"
+	table.remove(rules, i)
+	local pos = #rules + 1
+	for k = #rules, 1, -1 do
+		if (rules[k].kind or "spell") == kind then pos = k + 1; break end
+	end
+	table.insert(rules, pos, r)
+	return pos
+end
+
+function P.CoerceLastRules()
+	local n = 0
+	for _, r in ipairs(BDPickerDB.rules or {}) do
+		if type(r) == "table" and r.last == true then
+			if (tonumber(r.rarity) or -1) >= 0 then r.rarity = -1; n = n + 1 end
+			if r.affix and r.affix ~= "不限" and r.affix ~= "" then r.affix = "不限"; n = n + 1 end
+			if (tonumber(r.picks) or 0) > 0 then r.picks = 0; n = n + 1 end
+		end
+	end
+	if n > 0 then P.OnDBChanged() end
+	return n
 end
 
 function P.SetRulePicks(i, n)
@@ -2134,7 +2193,15 @@ function P.RulePicksUsed(r)
 		end
 		return 0
 	end
-	return tonumber((BDPickerDB.pickCount or {})[P.RuleId(r)]) or 0
+	local pc = (BDPickerDB and BDPickerDB.pickCount) or {}
+	local a = tonumber(pc[P.RuleId(r)]) or 0
+	local b = 0
+	if r.name and r.name ~= "" then
+		local okC, cid = pcall(P.CanonId, r.name, r.lspell)
+		if okC and cid then b = tonumber(pc["item:" .. tostring(cid)]) or 0 end
+	end
+	if b > a then return b end
+	return a
 end
 
 function P.ItemPicks(name)
@@ -2246,6 +2313,7 @@ function P.MoveRule(i, dir)
 		j = j + step
 	end
 	if not db.rules[j] then return end
+	if (db.rules[i].last == true) ~= (db.rules[j].last == true) then return end
 	db.rules[i], db.rules[j] = db.rules[j], db.rules[i]
 	P.OnDBChanged()
 end
@@ -2261,6 +2329,7 @@ function P.MoveRuleTo(fromIdx, toIdx)
 	if toIdx > #rules + 1 then toIdx = #rules + 1 end
 	local t = rules[toIdx]
 	if t and (t.kind or "spell") ~= (r.kind or "spell") then return false, "不能跨类型挪动" end
+	if t and (r.last == true) ~= (t.last == true) then return false, "兜底规则只能在兜底规则之间换位" end
 	if fromIdx == toIdx then return true, "same" end
 	table.remove(rules, fromIdx)
 	if toIdx > #rules + 1 then toIdx = #rules + 1 end
@@ -2312,14 +2381,108 @@ function P.CycleAffix(i)
 	P.OnDBChanged()
 end
 
+local RSN = { snap = nil, sig = "", ref = nil, dirty = false, note = false, btnHidden = false }
+P.RuleSnap = RSN
 P.refreshers = {}
 function P.RegisterRefresh(fn) table.insert(P.refreshers, fn) end
+
+local function CopyRules(src)
+	local out = {}
+	for i, r in ipairs(src or {}) do
+		if type(r) == "table" then
+			local c = {}
+			for k, v in pairs(r) do c[k] = v end
+			out[i] = c
+		end
+	end
+	return out
+end
+
+function P.RulesSignature(list)
+	local parts = {}
+	for i, r in ipairs(list or {}) do
+		if type(r) == "table" then
+			parts[i] = table.concat({
+				tostring(r.kind), tostring(r.name), tostring(r.lspell), tostring(r.cid),
+				tostring(r.rarity), tostring(r.affix), tostring(r.picks), tostring(r.last == true),
+			}, "\2")
+		end
+	end
+	return table.concat(parts, "\3")
+end
+
+function P.IsRunLive()
+	local run = AZS_RUN
+	local ph = run and run.ph
+	return ph == "playing" or ph == "paused"
+end
+
+function P.ActiveRules()
+	local db = BDPickerDB
+	local rules = (db and type(db.rules) == "table") and db.rules or nil
+	if not rules then return {} end
+	if not P.IsRunLive() then return rules end
+	if type(RSN.snap) ~= "table" or RSN.ref ~= rules then P.InitRulesSnap() end
+	return (type(RSN.snap) == "table" and RSN.snap) or rules
+end
+
+function P.InitRulesSnap()
+	local db = BDPickerDB
+	if type(db) ~= "table" or type(db.rules) ~= "table" then return end
+	if type(RSN.snap) == "table" and RSN.ref == db.rules then return end
+	RSN.ref = db.rules
+	RSN.snap = CopyRules(db.rules)
+	RSN.sig = P.RulesSignature(RSN.snap)
+	RSN.dirty = false
+end
+
+function P.RulesDirtyNow()
+	local db = BDPickerDB
+	if type(db) ~= "table" or type(db.rules) ~= "table" then return false end
+	if type(RSN.snap) ~= "table" then return false end
+	if RSN.ref ~= db.rules then return false end
+	return (P.RulesSignature(db.rules) ~= tostring(RSN.sig or ""))
+end
+
+function P.ApplyRulesNow(quiet)
+	local db = BDPickerDB
+	if type(db) ~= "table" or type(db.rules) ~= "table" then return false end
+	RSN.ref = db.rules
+	RSN.snap = CopyRules(db.rules)
+	RSN.sig = P.RulesSignature(RSN.snap)
+	RSN.dirty = false
+	RSN.note = nil
+	RSN.btnHidden = nil
+	if not quiet then
+		P.Print("当前BD已经更新")
+	end
+	P.OnDBChanged()
+	return true
+end
+
 function P.OnDBChanged()
 
 	local db = BDPickerDB
 	if db and type(db.builds) == "table" and db.builds[db.buildIdx] and type(db.rules) == "table" then
 		db.builds[db.buildIdx].rules = db.rules
 		db.builds[db.buildIdx].focus = db.focus
+	end
+	if db and type(db.rules) == "table" then
+		if RSN.ref ~= db.rules then
+			RSN.ref = db.rules
+			RSN.snap = CopyRules(db.rules)
+			RSN.sig = P.RulesSignature(RSN.snap)
+			RSN.dirty = false
+			RSN.note = nil
+			RSN.btnHidden = nil
+		else
+			local dirty = P.RulesDirtyNow()
+			if dirty and not RSN.dirty and not RSN.note then
+				RSN.note = true
+				P.Print("规则已改动，但还没生效：设置页点「刷新当前规则」立刻生效，或等下一局自动生效")
+			end
+			RSN.dirty = dirty
+		end
 	end
 	for _, fn in ipairs(P.refreshers) do if fn then pcall(fn) end end
 	if P.RefreshPanel then pcall(P.RefreshPanel) end
@@ -2738,35 +2901,62 @@ P.AffixHit = AffixHit
 
 function P.RuleBonus(kind, card, lastOnly)
 	kind = P.KindOf(kind)
-	local rules = BDPickerDB.rules
+	local rules = P.ActiveRules()
 	if not rules or #rules == 0 then return 0, nil end
 	local name = card._cname or card._name or ""
 	local text = card._matchText or ""
 	local cardR = tonumber(card.rarity) or 0
+	if not lastOnly and type(card) == "table" then card._ruleWhy = nil end
 
-	local total = P.RuleCount(kind)
+	local total = 0
+	for i = 1, #rules do
+		local rr0 = rules[i]
+		if type(rr0) == "table" and (rr0.name or rr0.lspell) and (rr0.kind == kind or rr0.kind == "any") then
+			total = total + 1
+		end
+	end
 	local ord = 0
+	local why = nil
 	for i = 1, #rules do
 		local r = rules[i]
 		if type(r) == "table" and (r.name or r.lspell) and (r.kind == kind or r.kind == "any") then
 			ord = ord + 1
 			local isLast = (r.last == true)
 			local skipThis = (lastOnly and not isLast) or ((not lastOnly) and isLast)
+			local rn = tostring(r.name or "")
+			local nameLike = false
+			if name ~= "" and rn ~= "" then
+				nameLike = (name == rn) or (string.find(name, rn, 1, true) ~= nil)
+					or (string.find(rn, name, 1, true) ~= nil)
+			end
+			if not nameLike and r.lspell then
+				local rd = P.RuleDisplayName(r)
+				if rd ~= "" and (name == rd or string.find(name, rd, 1, true) ~= nil) then nameLike = true end
+			end
 
 			local picks = tonumber(r.picks) or 0
-			if picks > 0 and P.RulePicksUsed(r) >= picks then
-
+			local used = 0
+			if picks > 0 then used = P.RulePicksUsed(r) end
+			if picks > 0 and used >= picks then
+				if nameLike and not lastOnly then
+					why = string.format("「%s」次数已用 %d/%d", P.RuleDisplayName(r), used, picks)
+				end
 			else
 				local hit = false
 				if r.lspell then
-					hit = (card._lspell == r.lspell)
-				elseif r.name == P.WILD then
+					local cl = card._lspell
+					if cl ~= nil and string.lower(tostring(cl)) == string.lower(tostring(r.lspell)) then
+						hit = true
+					elseif nameLike then
+						hit = true
+					end
+				elseif rn == P.WILD then
 					hit = true
-				elseif r.name and r.name ~= "" and name ~= "" then
-					if string.find(name, r.name, 1, true) then hit = true end
+				elseif rn ~= "" and name ~= "" then
+					if string.find(name, rn, 1, true) then hit = true end
 				end
-				if not hit and not r.lspell and text ~= "" and kind == "item" and r.name and r.name ~= "" then
-					if string.find(text, r.name, 1, true) then hit = true end
+				if not hit and not r.lspell and text ~= "" and kind == "item" and rn ~= "" then
+					if string.find(text, rn, 1, true) then hit = true end
 				end
 				if hit and not skipThis then
 					local rr = tonumber(r.rarity)
@@ -2775,11 +2965,20 @@ function P.RuleBonus(kind, card, lastOnly)
 						if AffixHit(kind, card, r.affix) then
 							return (total - ord + 1) * 10000, ord, r
 						end
+						if nameLike and not lastOnly then
+							why = string.format("「%s」词条不符（要 %s）", P.RuleDisplayName(r), tostring(r.affix))
+						end
+					else
+						if nameLike and not lastOnly then
+							why = string.format("「%s」稀有度不符（要 %s）", P.RuleDisplayName(r),
+								tostring(P.RARITY_CN[rr] or rr))
+						end
 					end
 				end
 			end
 		end
 	end
+	if why and not lastOnly and type(card) == "table" and card._ruleWhy == nil then card._ruleWhy = why end
 	return 0, nil
 end
 
@@ -4804,17 +5003,64 @@ function P.ToggleCollapse()
 	end
 end
 
+function P.TallySkipGold(goldNow)
+	local g = tonumber(goldNow)
+	if g == nil then return end
+	local prev = tonumber(state.prevGold)
+	if prev == nil then return end
+	local sk = tonumber(state.skipRewardPrev) or tonumber(state.skipReward) or 0
+	if g > prev and sk > 0 and (g - prev) == sk then
+		state.skipGold = (tonumber(state.skipGold) or 0) + (g - prev)
+		state.prevGold = g
+		P.UpdateStatSnapshot()
+		if P.UpdateStats then pcall(P.UpdateStats) end
+	end
+end
+
+function P.UpdateStatSnapshot()
+	local rr = tonumber(state.rr)
+	local bn = tonumber(state.bn)
+	if rr == nil then return end
+	local learned = tonumber(BDPickerDB.maxRr) or 1
+	local handR = tonumber(state.handRR)
+	if handR == nil then handR = rr end
+	if handR < 0 then handR = 0 end
+	local usedFree = handR - rr
+	if usedFree < 0 then usedFree = 0 end
+	if rr <= 0 then usedFree = handR end
+	local totalR = handR
+	if totalR <= 0 then totalR = learned end
+	local usedR = usedFree + (tonumber(state.goldRerolls) or 0)
+	local totalB = math.max(tonumber(BDPickerDB.maxBn) or 0, bn or 0)
+	local usedB = totalB - (bn or 0)
+	if usedB < 0 then usedB = 0 end
+	state.statRUsed, state.statRTotal = usedR, totalR
+	state.statBUsed, state.statBTotal = usedB, totalB
+end
+
+function P.ResetStatSnapshot()
+	state.statRUsed = 0
+	state.statRTotal = tonumber(BDPickerDB.maxRr) or 1
+	state.statBUsed = 0
+	state.statBTotal = tonumber(BDPickerDB.maxBn) or 0
+end
+
 function P.UpdateStats()
 	if not panel or not panel._stats then return end
-	local leftR = tonumber(state.rr) or 0
-	local handR = tonumber(state.handRR) or 0
-	local totalR = math.max(handR, tonumber(BDPickerDB.maxRr) or 1, leftR)
-	local usedR = handR - leftR + (tonumber(state.goldRerolls) or 0)
-	if usedR < 0 then usedR = 0 end
-	local leftB = tonumber(state.bn) or 0
-	local totalB = math.max(tonumber(BDPickerDB.maxBn) or 0, leftB)
-	local usedB = totalB - leftB
-	if usedB < 0 then usedB = 0 end
+	if tonumber(state.rr) ~= nil then pcall(P.UpdateStatSnapshot) end
+	local usedR, totalR = tonumber(state.statRUsed), tonumber(state.statRTotal)
+	local usedB, totalB = tonumber(state.statBUsed), tonumber(state.statBTotal)
+	if usedR == nil or usedB == nil then
+		local rr = tonumber(state.rr) or 0
+		local handR = tonumber(state.handRR) or 0
+		totalR = totalR or math.max(handR, tonumber(BDPickerDB.maxRr) or 1, rr)
+		usedR = handR - rr + (tonumber(state.goldRerolls) or 0)
+		if usedR < 0 then usedR = 0 end
+		local bn = tonumber(state.bn) or 0
+		totalB = totalB or math.max(tonumber(BDPickerDB.maxBn) or 0, bn)
+		usedB = totalB - bn
+		if usedB < 0 then usedB = 0 end
+	end
 	local gold = tonumber(state.skipGold) or 0
 	panel._stats:SetText(string.format("|cff8d8878刷新(%d/%d) 放逐(%d/%d) 跳过(%d)|r",
 		usedR, totalR, usedB, totalB, gold))
@@ -5043,34 +5289,45 @@ local function OnCards(msg)
 	state.kind = kind
 	state.kindRaw = f.kind
 
-	state.bn = tonumber(f.bn) or 0
-	state.rr = tonumber(f.rr) or 0
-	local runGold = (AZS_RUN and tonumber(AZS_RUN.gold)) or nil
-	local prevRR, prevBn, prevGold = state.prevRR, state.prevBn, state.prevGold
-	local sameHand = false
-	if prevRR ~= nil then
-		if state.rr < prevRR then
-			sameHand = true
-		elseif runGold ~= nil and prevGold ~= nil and runGold < prevGold and state.rr == prevRR then
-			sameHand = true
-			state.goldRerolls = (tonumber(state.goldRerolls) or 0) + 1
-		elseif state.rr == prevRR and state.bn < (tonumber(prevBn) or 0) then
-			sameHand = true
-		end
-	end
-	if not sameHand then
-		state.goldRerolls = 0
-		state.handRR = state.rr
-	elseif state.rr > (tonumber(state.handRR) or 0) then
-		state.handRR = state.rr
-	end
-	state.prevRR, state.prevBn, state.prevGold = state.rr, state.bn, runGold
-	if state.rr > (tonumber(BDPickerDB.maxRr) or 1) then BDPickerDB.maxRr = state.rr end
-	if state.bn > (tonumber(BDPickerDB.maxBn) or 0) then BDPickerDB.maxBn = state.bn end
 	state.skipReward = tonumber(f.sk) or 0
 	state.gold = tonumber(f.gold)
 	if state.lastAction ~= "reroll" then state.rerollChain = 0 end
 	state.cards = {}
+
+	if payload ~= "" then
+		local rr = tonumber(f.rr) or 0
+		local bn = tonumber(f.bn) or 0
+		local runGold = (AZS_RUN and tonumber(AZS_RUN.gold)) or nil
+		P.TallySkipGold(runGold)
+		local prevRR, prevBn, prevGold = state.prevRR, state.prevBn, state.prevGold
+		local sameHand, newHand = false, (prevRR == nil)
+		if prevRR ~= nil then
+			if rr < prevRR then
+				sameHand = true
+			elseif runGold ~= nil and prevGold ~= nil and runGold < prevGold and rr == prevRR then
+				sameHand = true
+				state.goldRerolls = (tonumber(state.goldRerolls) or 0) + 1
+			elseif rr == prevRR and bn < (tonumber(prevBn) or 0) then
+				sameHand = true
+			elseif rr == 0 and prevRR == 0 then
+				sameHand = true
+			else
+				newHand = true
+			end
+		end
+		state.bn, state.rr = bn, rr
+		if newHand then
+			state.goldRerolls = 0
+			state.handRR = rr
+		elseif rr > (tonumber(state.handRR) or 0) then
+			state.handRR = rr
+		end
+		state.prevRR, state.prevBn, state.prevGold = rr, bn, runGold
+		state.skipRewardPrev = state.skipReward
+		if rr > (tonumber(BDPickerDB.maxRr) or 1) then BDPickerDB.maxRr = rr end
+		if bn > (tonumber(BDPickerDB.maxBn) or 0) then BDPickerDB.maxBn = bn end
+		P.UpdateStatSnapshot()
+	end
 
 	if kind == "jewel" then
 		local names = { "mode", "rarity", "icon", "name", "effect", "detail", "note", "slot" }
@@ -5282,7 +5539,8 @@ function P.NoteRunTick()
 		if not lastT or not newRun then state.runT = t end
 	end
 	if ph then
-		if lastPh and lastPh ~= "ready" and ph == "ready" and (lastT or 0) > 5 then newRun = true end
+		if ph == "playing" and lastPh == "ready" then newRun = true end
+		if ph == "playing" and lastPh == nil and t and t < 10 then newRun = true end
 		state.runPh = ph
 	end
 	if newRun then
@@ -5294,9 +5552,14 @@ function P.NoteRunTick()
 		state.skipGold = 0
 		state.banishUsed = 0
 		state.rrTotal = 0
-		state.handRR = 0
+		state.handRR = nil
+		state.rr = nil
+		state.bn = nil
 		state.goldRerolls = 0
 		state.prevRR, state.prevBn, state.prevGold = nil, nil, nil
+		state.skipRewardPrev = nil
+		P.ResetStatSnapshot()
+		if P.ApplyRulesNow then pcall(P.ApplyRulesNow, true) end
 		state.learned = {}
 		state.knownRank = {}
 		state.itemPicks = {}
@@ -5428,7 +5691,7 @@ P.SCORE_NEED = { spell = 6, ring = 2, trinket = 2, amulet = 1 }
 
 function P.RuleCats()
 	local seen, cnt = {}, { spell = 0, ring = 0, trinket = 0, amulet = 0 }
-	for _, r in ipairs((BDPickerDB and BDPickerDB.rules) or {}) do
+	for _, r in ipairs(P.ActiveRules()) do
 		local nm = tostring(r.name or "")
 		if nm ~= "" then
 			local cat = "spell"
@@ -5501,7 +5764,7 @@ function P.Plan(dry)
 
 	local wantKind = isItem and "item" or "spell"
 	local kindRules = 0
-	for _, r in ipairs(db.rules or {}) do
+	for _, r in ipairs(P.ActiveRules()) do
 		if (r.kind or "spell") == wantKind then kindRules = kindRules + 1 end
 	end
 	local hasRules = kindRules > 0
@@ -5723,8 +5986,6 @@ function P.TryAutoPick(driver)
 	if w.action == "skip" then
 		state.waiting = nil
 		state.rerollChain = 0
-		local rew = tonumber((AZS_CARDS or {}).sk) or tonumber(state.skipReward) or 0
-		if rew > 0 then state.skipGold = (tonumber(state.skipGold) or 0) + rew end
 		local ok = false
 		if type(_G.Skip) == "function" then ok = pcall(_G.Skip) end
 		if not ok then ok = SendCmd("skip") end
@@ -5787,6 +6048,20 @@ function P.TryAutoPick(driver)
 		P.lastTryReason = string.format("第1次尝试选 #%d %s（%s）", w.idx, tostring(w.name), ok and "已发出" or "失败")
 
 		local ruleLine = P.RuleLine(card, w.lastRule) or "|cff888888规则·无（按综合评分选）|r"
+		local myOrd = tonumber(card._rule)
+		local skipBest = nil
+		for i, c in ipairs(state.cards or {}) do
+			if i ~= w.idx and c._rule then
+				if (not myOrd or c._rule < myOrd) and (not skipBest or c._rule < skipBest._rule) then
+					skipBest = c
+				end
+			end
+		end
+		if skipBest then
+			ruleLine = ruleLine .. string.format("\n|cff888888更高优先没选：%s（规则%d）%s|r",
+				tostring(skipBest._name or "?"), tonumber(skipBest._rule) or 0,
+				skipBest._ruleWhy and ("｜" .. tostring(skipBest._ruleWhy)) or "")
+		end
 		P.Print(string.format("|cff44ff44自动选卡|r #%d %s（%s）\n%s",
 			w.idx, P.RarityTxt(w.name, card.rarity), P.HandNamesColored() or "?", ruleLine))
 		state.lastPick = string.format("%d. %s", w.idx, tostring(w.name))
@@ -5913,6 +6188,30 @@ local function StripCodes(txt)
 end
 P.StripCodes = StripCodes
 
+function P.WhyLast()
+	local cards = (P.State and P.State.cards) or {}
+	if #cards == 0 then
+		P.Print("现在没有牌面数据：先在游戏里开一手卡再输入 /bdp why")
+		return
+	end
+	P.Print(string.format("这一手 %d 张卡的判定：", #cards))
+	for i, c in ipairs(cards) do
+		local bits = {}
+		bits[#bits + 1] = string.format("#%d %s", i, tostring(c._name or c.name or "?"))
+		bits[#bits + 1] = "法术=" .. tostring(c._lspell or "-")
+		bits[#bits + 1] = "稀有=" .. tostring(c.rarity or "-")
+		if c._rule then
+			bits[#bits + 1] = string.format("命中规则%d", tonumber(c._rule) or 0)
+		else
+			bits[#bits + 1] = "没有命中规则"
+		end
+		if c._capped then bits[#bits + 1] = "已达上限" end
+		if c._noReplace then bits[#bits + 1] = "不替换已佩戴" end
+		if c._ruleWhy then bits[#bits + 1] = "原因：" .. tostring(c._ruleWhy) end
+		P.Print(" " .. table.concat(bits, " · "))
+	end
+end
+
 local function Print(msg)
 	local txt = tostring(msg)
 	if P.EN and P.Translate then txt = P.Translate(txt) end
@@ -6034,6 +6333,8 @@ local function HandleCommand(msg)
 			end
 		end
 		P.OnDBChanged()
+	elseif cmd == "why" or cmd == "诊断" then
+		if P.WhyLast then P.WhyLast() else Print("诊断未加载") end
 	elseif cmd == "cap" then
 		local name, field, val = string.match(rest, "(%S+)%s+(%S+)%s+(%S+)")
 local key
@@ -6122,6 +6423,24 @@ local key
 		end
 		Print("最近日志：")
 		DumpLog()
+	elseif cmd == "row" then
+		local f, name = P.MicroRowFind()
+		if not f then
+			Print("没找到叫 Achievements / MicroMenu 的按钮，试试 /bdp row 后把这段发我")
+			Print(string.format("名单：%s", table.concat(P.MICRO_ROW_NAMES, " / ")))
+		else
+			local list, fname = P.MicroRowFrames()
+			local ty, shown = "?", "?"
+			pcall(function() if type(f.GetObjectType) == "function" then ty = tostring(f:GetObjectType()) end end)
+			pcall(function() if type(f.IsShown) == "function" then shown = tostring(f:IsShown()) end end)
+			Print(string.format("找到 %s（类型 %s）· 同排 %d 个 · 当前显示=%s",
+				tostring(name), ty, #list, shown))
+			for i, g in ipairs(list) do
+				local gname = "?"
+				pcall(function() gname = g:GetName() or "?" end)
+				Print(string.format("  #%d %s", i, tostring(gname)))
+			end
+		end
 	elseif cmd == "log" then
 		DumpLog()
 	elseif cmd == "pool" then
@@ -6164,6 +6483,105 @@ local key
 	end
 end
 
+local function FrameOk(v)
+	if type(v) ~= "table" then return nil end
+	if type(v.Hide) ~= "function" or type(v.Show) ~= "function" then return nil end
+	return v
+end
+
+P.MICRO_ROW_NAMES = {
+	"Achievements", "AchievementsButton", "AchievementButton", "AchievementMicroButton",
+	"MicroMenu", "MicroMenuBar", "MicroButtonBar", "GameMenuBar",
+}
+
+function P.MicroRowFind()
+	for _, n in ipairs(P.MICRO_ROW_NAMES) do
+		local f = FrameOk(_G[n])
+		if f then return f, n end
+	end
+	local hit, hitName = nil, nil
+	for k, v in pairs(_G) do
+		if type(k) == "string" then
+			local f = FrameOk(v)
+			if f and (string.find(k, "Achievement", 1, true) or string.find(k, "MicroButton", 1, true)) then
+				if not hit or #k < #hitName then hit, hitName = f, k end
+			end
+		end
+	end
+	return hit, hitName
+end
+
+function P.MicroRowFrames()
+	local f, name = P.MicroRowFind()
+	if not f then return {}, nil end
+	local list = { f }
+	local okC, cx, cy = pcall(function() return f:GetCenter() end)
+	local okWH, w, h = pcall(function() return f:GetWidth(), f:GetHeight() end)
+	if not okWH then w, h = nil, nil end
+	local parent
+	do
+		local okP, p = pcall(function() return f:GetParent() end)
+		if okP then parent = p end
+	end
+	if parent and type(parent.GetChildren) == "function" and w and h and w > 8 and h > 8 then
+		local okCh, kids = pcall(function() return { parent:GetChildren() } end)
+		if okCh and type(kids) == "table" then
+			for _, g in ipairs(kids) do
+				if FrameOk(g) and g ~= f then
+					local ok2, gw, gh = pcall(function() return g:GetWidth(), g:GetHeight() end)
+					local ok3, gx, gy = pcall(function() return g:GetCenter() end)
+					if ok2 and ok3 and gw and gh and gx and gy and cx and cy then
+						if math.abs(gw - w) <= 8 and math.abs(gh - h) <= 8 and math.abs(gy - cy) <= h * 0.75 then
+							table.insert(list, g)
+						end
+					end
+				end
+			end
+		end
+	end
+	return list, name
+end
+
+function P.ApplyHideMicroRow()
+	local want = (BDPickerDB and BDPickerDB.hideMicroRow) and true or false
+	if P.rowWatch then
+		if want then pcall(function() P.rowWatch:Show() end) else pcall(function() P.rowWatch:Hide() end) end
+	end
+	if not want then
+		for g in pairs(state.rowHidden or {}) do pcall(function() g:Show() end) end
+		state.rowHidden = {}
+		state.rowHidden = nil
+		state.rowHiddenApplied = false
+		state.rowHideLogged = nil
+		return false
+	end
+	local list, name = P.MicroRowFrames()
+	if #list == 0 then return false end
+	state.rowHidden = state.rowHidden or {}
+	for _, g in ipairs(list) do
+		state.rowHidden[g] = true
+		pcall(function() g:Hide() end)
+	end
+	state.rowHiddenApplied = true
+	if not state.rowHideLogged then
+		state.rowHideLogged = true
+		P.Print(string.format("已隐藏左下角那一排按钮（%d 个，取自 %s）", #list, tostring(name or "?")))
+	end
+	return true
+end
+
+local rowWatch = CreateFrame("Frame")
+P.rowWatch = rowWatch
+rowWatch:Hide()
+local rowElapsed = 0
+rowWatch:SetScript("OnUpdate", function(self, dt)
+	rowElapsed = rowElapsed + (dt or 0)
+	if rowElapsed < 2 then return end
+	rowElapsed = 0
+	if not (BDPickerDB and BDPickerDB.hideMicroRow) then self:Hide(); return end
+	pcall(P.ApplyHideMicroRow)
+end)
+
 SLASH_BDPICKER1 = "/bdp"
 SLASH_BDPICKER2 = "/bdpicker"
 SlashCmdList.BDPICKER = HandleCommand
@@ -6176,6 +6594,7 @@ classWatch:SetScript("OnEvent", function()
 	if P.SanitizeBD then pcall(P.SanitizeBD) end
 	if P.SyncOwnedSpells then pcall(P.SyncOwnedSpells) end
 	if P.Settings and P.Settings.RefreshBuilds then pcall(P.Settings.RefreshBuilds) end
+	if P.ApplyHideMicroRow then pcall(P.ApplyHideMicroRow) end
 end)
 
 local loader = CreateFrame("Frame")
@@ -6184,6 +6603,7 @@ loader:SetScript("OnEvent", function(self, event, name)
 	if name ~= ADDON then return end
 	self:UnregisterEvent("ADDON_LOADED")
 	P.EnsureDB()
+	if P.InitRulesSnap then pcall(P.InitRulesSnap) end
 
 	P.SyncClass()
 	if P.SanitizeBD then pcall(P.SanitizeBD) end
@@ -6209,6 +6629,8 @@ loader:SetScript("OnEvent", function(self, event, name)
 		end
 	end
 
+	if P.ApplyHideMicroRow then pcall(P.ApplyHideMicroRow) end
+
 	AZS.On("AZSCARDS", OnCards)
 	AZS.On("AZSEND", function()
 		P.Log("AZSEND")
@@ -6216,12 +6638,8 @@ loader:SetScript("OnEvent", function(self, event, name)
 		state.plan = nil
 		state.banished = {}
 		state.lastRuleMarks = {}
-		state.skipGold = 0
-		state.banishUsed = 0
-		state.rrTotal = 0
-		state.handRR = 0
-		state.goldRerolls = 0
-		state.prevRR, state.prevBn, state.prevGold = nil, nil, nil
+		P.TallySkipGold(AZS_RUN and AZS_RUN.gold)
+		state.prevRR, state.prevBn = nil, nil
 		state.learned = {}
 		state.knownRank = {}
 		state.itemPicks = {}

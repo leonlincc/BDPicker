@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.56"
+P.VERSION = "2.16.60"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -88,6 +88,7 @@ local DEFAULTS = {
 	panelFont = 11,
 	legendBase = {},
 	pickCount = {},
+	debugRuns = {},
 	autoPickRetry = 2,
 	caps = {},
 	acc = {},
@@ -227,7 +228,8 @@ function P.EnsureDB()
 		db.buildIdx = 1
 	end
 	db.buildIdx = tonumber(db.buildIdx) or 1
-	if not db.builds[db.buildIdx] then db.buildIdx = 1 end
+	-- 0 表示删除后刻意不选中任何方案，重载时保持该状态。
+	if db.buildIdx ~= 0 and not db.builds[db.buildIdx] then db.buildIdx = 1 end
 	for i, b in ipairs(db.builds) do
 		if type(b) ~= "table" then db.builds[i] = { name = "方案" .. i, rules = {} } end
 		if type(b.rules) ~= "table" then b.rules = {} end
@@ -235,9 +237,14 @@ function P.EnsureDB()
 		if type(b.cls) ~= "string" or b.cls == "" then b.cls = P.GuessBuildClass(b.name) end
 		if type(b.focus) ~= "table" then b.focus = {} end
 	end
-	db.builds[db.buildIdx].rules = db.rules
-	if type(db.focus) ~= "table" then db.focus = {} end
-	db.builds[db.buildIdx].focus = db.focus
+	if db.buildIdx > 0 and db.builds[db.buildIdx] then
+		db.builds[db.buildIdx].rules = db.rules
+		if type(db.focus) ~= "table" then db.focus = {} end
+		db.builds[db.buildIdx].focus = db.focus
+	else
+		if type(db.rules) ~= "table" then db.rules = {} end
+		if type(db.focus) ~= "table" then db.focus = {} end
+	end
 end
 
 function P.DefaultBuildName()
@@ -291,8 +298,11 @@ function P.AddBuild(name)
 	local builds = db.builds
 	local n = #builds + 1
 	local entry = { name = name or (P.DefaultBuildName() .. " " .. n), rules = {}, cls = P.CurrentClassToken(), focus = {} }
-	builds[db.buildIdx].rules = db.rules
-	builds[db.buildIdx].focus = db.focus
+	local current = builds[db.buildIdx]
+	if current and type(db.rules) == "table" then
+		current.rules = db.rules
+		current.focus = db.focus
+	end
 	table.insert(builds, entry)
 	db.buildIdx = #builds
 	db.rules = entry.rules
@@ -327,16 +337,110 @@ function P.DuplicateBuild()
 	return entry
 end
 
-function P.RemoveBuild(i)
+local function CopyBuildRules(src)
+	local out = {}
+	for i, r in ipairs(src or {}) do
+		if type(r) == "table" then
+			local c = {}
+			for k, v in pairs(r) do c[k] = v end
+			out[i] = c
+		end
+	end
+	return out
+end
+
+local function CopyBuildFocus(src)
+	local out = {}
+	for cat, list in pairs(src or {}) do
+		if type(list) == "table" then
+			local c = {}
+			for k, v in ipairs(list) do c[k] = v end
+			out[cat] = c
+		end
+	end
+	return out
+end
+
+local function CopyBuildEntry(b)
+	if type(b) ~= "table" then return nil end
+	local out = {}
+	for k, v in pairs(b) do
+		if k == "rules" then out[k] = CopyBuildRules(v)
+		elseif k == "focus" then out[k] = CopyBuildFocus(v)
+		else out[k] = v end
+	end
+	return out
+end
+
+-- 返回 undo 快照（truthy），便于设置页提供「撤销删除」。
+-- noSelect=true 时删除后不自动选中其它方案（buildIdx=0），由设置页提供撤销入口。
+function P.RemoveBuild(i, noSelect)
 	local db = BDPickerDB
-	if #db.builds <= 1 then return false end
+	if #db.builds <= 1 then return nil end
 	i = i or db.buildIdx
-	if not db.builds[i] then return false end
+	if not db.builds[i] then return nil end
+	local originalIdx = tonumber(db.buildIdx) or 1
+	if db.builds[originalIdx] and type(db.rules) == "table" then
+		db.builds[originalIdx].rules = db.rules
+		db.builds[originalIdx].focus = db.focus
+	end
+	local undo = {
+		index = i,
+		originalIdx = originalIdx,
+		entry = CopyBuildEntry(db.builds[i]),
+		prevRules = CopyBuildRules(db.rules),
+		prevFocus = CopyBuildFocus(db.focus),
+	}
 	table.remove(db.builds, i)
-	if db.buildIdx > #db.builds then db.buildIdx = #db.builds end
-	db.rules = db.builds[db.buildIdx].rules
-	if type(db.builds[db.buildIdx].focus) ~= "table" then db.builds[db.buildIdx].focus = {} end
-	db.focus = db.builds[db.buildIdx].focus
+	if noSelect then
+		db.buildIdx = 0
+		db.rules = {}
+		db.focus = {}
+	else
+		local selected = originalIdx
+		if i < selected then selected = selected - 1 end
+		if selected > #db.builds then selected = #db.builds end
+		if selected < 1 then selected = 1 end
+		db.buildIdx = selected
+		db.rules = db.builds[db.buildIdx].rules
+		if type(db.builds[db.buildIdx].focus) ~= "table" then db.builds[db.buildIdx].focus = {} end
+		db.focus = db.builds[db.buildIdx].focus
+	end
+	P.OnDBChanged()
+	return undo
+end
+
+function P.RestoreBuild(undo)
+	local db = BDPickerDB
+	if type(undo) ~= "table" or type(undo.entry) ~= "table" then return false end
+	if type(db.builds) ~= "table" then return false end
+	local current = db.buildIdx or 1
+	if db.builds[current] and type(db.rules) == "table" then
+		db.builds[current].rules = db.rules
+		db.builds[current].focus = db.focus
+	end
+	local idx = tonumber(undo.index) or (#db.builds + 1)
+	if idx < 1 then idx = 1 end
+	if idx > #db.builds + 1 then idx = #db.builds + 1 end
+	local restored = CopyBuildEntry(undo.entry)
+	if not restored then return false end
+	table.insert(db.builds, idx, restored)
+	local selected = tonumber(undo.originalIdx) or idx
+	if selected < 1 then selected = 1 end
+	if selected > #db.builds then selected = #db.builds end
+	local b = db.builds[selected]
+	if b then
+		if selected == idx then
+			b.rules = CopyBuildRules(undo.entry.rules)
+			b.focus = CopyBuildFocus(undo.entry.focus)
+		else
+			b.rules = CopyBuildRules(undo.prevRules)
+			b.focus = CopyBuildFocus(undo.prevFocus)
+		end
+		db.buildIdx = selected
+		db.rules = b.rules
+		db.focus = b.focus
+	end
 	P.OnDBChanged()
 	return true
 end
@@ -525,6 +629,7 @@ function P.ImportBuildData(data, mode, opts)
 	end
 	local db = BDPickerDB
 	local cur = P.CurrentClassToken()
+	local itemToken = cur or data.cls
 	local res = { added = 0, skippedSpell = 0, skippedRules = 0, classBad = false }
 	if data.cls and data.cls ~= "" and cur and data.cls ~= cur then
 		res.classBad = true
@@ -558,7 +663,8 @@ function P.ImportBuildData(data, mode, opts)
 			if isSpell then
 				allowed = On("spell") and not res.classBad and P.SpellInClass(tostring(r.name or ""))
 			else
-				allowed = On("ring") or On("trinket") or On("amulet")
+				allowed = (On("ring") or On("trinket") or On("amulet"))
+					and P.ItemRuleAllowed(tostring(r.name or ""), itemToken)
 			end
 			if allowed then
 				rules[#rules + 1] = r
@@ -580,6 +686,61 @@ function P.ImportBuildData(data, mode, opts)
 			if type(entry.focus[cat]) ~= "table" then entry.focus[cat] = {} end
 		end
 		res.name = entry.name
+		P.OnDBChanged()
+		return true, res
+	end
+
+	if mode == "merge" then
+		local current = db.builds[db.buildIdx]
+		if not current then return false, "当前没有选中的方案，无法合并" end
+		local mergeToken = current.cls or cur
+		current.rules = db.rules
+		current.focus = db.focus
+
+		local focus = db.focus
+		if type(focus) ~= "table" then focus = {}; db.focus = focus; current.focus = focus end
+		for _, cat in ipairs(P.EXPORT_CATS) do
+			if type(focus[cat]) ~= "table" then focus[cat] = {} end
+			local seen = {}
+			for _, v in ipairs(focus[cat]) do seen[tostring(v)] = true end
+			if On(cat) then
+				for _, n in ipairs((data.focus or {})[cat] or {}) do
+					if cat == "spell" and (res.classBad or not P.SpellInClass(tostring(n))) then
+						res.skippedSpell = res.skippedSpell + 1
+					elseif not seen[tostring(n)] then
+						focus[cat][#focus[cat] + 1] = n
+						seen[tostring(n)] = true
+						res.added = res.added + 1
+					end
+				end
+			end
+		end
+
+		local rules = db.rules
+		if type(rules) ~= "table" then rules = {}; db.rules = rules; current.rules = rules end
+		local addedRules = 0
+		for _, r in ipairs(data.rules or {}) do
+			local isSpell = (r.kind or "spell") == "spell"
+			local allowed
+			if isSpell then
+				allowed = On("spell") and not res.classBad and P.SpellInClass(tostring(r.name or ""))
+			else
+				allowed = (On("ring") or On("trinket") or On("amulet"))
+					and P.ItemRuleAllowed(tostring(r.name or ""), mergeToken)
+			end
+			if allowed then
+				local c = {}
+				for k, v in pairs(r) do c[k] = v end
+				rules[#rules + 1] = c
+				addedRules = addedRules + 1
+			else
+				res.skippedRules = res.skippedRules + 1
+				if isSpell then res.skippedSpell = res.skippedSpell + 1 end
+			end
+		end
+		res.rulesAdded = addedRules
+		current.rules = rules
+		current.focus = focus
 		P.OnDBChanged()
 		return true, res
 	end
@@ -648,9 +809,58 @@ function P.BDItemSet(token)
 	return set
 end
 
+-- 严格规则校验集合：只取当前职业静态可出现的物品/护符，不把“已出现”的观察项当合法目标。
+function P.ItemRuleSet(token)
+	if type(AZS_GEN) ~= "table" or type(AZS_GEN.spells) ~= "table" then return nil end
+	token = token or P.BDClassToken()
+	local set = {}
+	local ok, list = pcall(P.ItemEntries, token)
+	if ok and type(list) == "table" then
+		for _, e in ipairs(list) do
+			if type(e) == "table" then
+				if e.en and e.en ~= "" then
+					set[tostring(e.en)] = true
+					local zh = (P.LStr and P.LStr(tostring(e.en))) or nil
+					if zh and zh ~= "" then set[tostring(zh)] = true end
+				end
+				if e.zh and e.zh ~= "" then set[tostring(e.zh)] = true end
+				if e.spell then
+					local ln = P.LegendName(e)
+					if ln and ln ~= "" then set[tostring(ln)] = true end
+					local szh = (P.SpellZhName and P.SpellZhName(e.spell)) or nil
+					if szh then
+						if e.en then set[tostring(e.en) .. ":" .. tostring(szh)] = true end
+						if e.zh then set[tostring(e.zh) .. ":" .. tostring(szh)] = true end
+					end
+				end
+			end
+		end
+	end
+	if next(set) == nil then return nil end
+	return set
+end
+
+function P.ItemRuleAllowed(name, token, set)
+	name = tostring(name or "")
+	if name == "" then return false end
+	token = token or P.CurrentClassToken()
+	if not token then return true end
+	set = set or P.ItemRuleSet(token)
+	if not set then return true end
+	if set[name] then return true end
+	local base, suffix = P.SplitLegend(name)
+	if suffix then
+		local key = (P.SpellKeyByName and P.SpellKeyByName(suffix)) or nil
+		if key and P.ClassHasSpell(key, token) and (not base or base == "" or set[base]) then return true end
+	end
+	return false
+end
+
 function P.SanitizeBD()
 	local db = BDPickerDB
 	if type(db) ~= "table" then return 0, 0 end
+	local liveToken = P.CurrentClassToken()
+	P._sanitizePending = (P.ItemRuleSet(liveToken) == nil) and true or nil
 	if P.CleanStoredNames then pcall(P.CleanStoredNames) end
 	if P.CoerceLastRules then pcall(P.CoerceLastRules) end
 	if P.ResetStatSnapshot then pcall(P.ResetStatSnapshot) end
@@ -668,7 +878,7 @@ function P.SanitizeBD()
 			if kind == "spell" then
 				bad = (spellSet ~= nil) and (not spellSet[nm])
 			else
-				bad = (items ~= nil) and (not items[nm]) and (not P.ItemKnown(nm, token))
+				bad = (items ~= nil) and not P.ItemRuleAllowed(nm, token, items)
 			end
 			if bad then
 				table.remove(list, i)
@@ -688,12 +898,12 @@ function P.SanitizeBD()
 				local bad
 				if (r.kind or "spell") == "spell" then
 					bad = (spellSet ~= nil) and (not spellSet[nm])
-				else
-					bad = (items ~= nil) and (not items[nm]) and (not P.ItemKnown(nm, token))
-				end
-				if bad then
-					table.remove(list, i)
-					removedS = removedS + 1
+			else
+				bad = (items ~= nil) and not P.ItemRuleAllowed(nm, token, items)
+			end
+			if bad then
+				table.remove(list, i)
+				removedS = removedS + 1
 				end
 			end
 			i = i - 1
@@ -703,7 +913,7 @@ function P.SanitizeBD()
 	local function clean(root, cls)
 		if type(root) ~= "table" then return end
 		local spellSet = cls and P.BDSpellSet(cls) or nil
-		local itemSetCls = cls and P.BDItemSet(cls) or nil
+		local itemSetCls = cls and P.ItemRuleSet(cls) or nil
 		for _, cat in ipairs(P.EXPORT_CATS) do
 			prune(root.focus and root.focus[cat], (cat == "spell") and "spell" or "item", spellSet, itemSetCls, cls)
 		end
@@ -718,13 +928,13 @@ function P.SanitizeBD()
 	local spellSetLive = P.BDSpellSet(curToken)
 	if not (curB and curB.focus == db.focus) then
 		if type(db.focus) == "table" then
-			local itemSetLive = P.BDItemSet(curToken)
+			local itemSetLive = P.ItemRuleSet(curToken)
 			for _, cat in ipairs(P.EXPORT_CATS) do
 				prune(db.focus[cat], (cat == "spell") and "spell" or "item", spellSetLive, itemSetLive, curToken)
 			end
 		end
 	end
-	if not (curB and curB.rules == db.rules) then pruneRules(db.rules, spellSetLive, P.BDItemSet(curToken), curToken) end
+	if not (curB and curB.rules == db.rules) then pruneRules(db.rules, spellSetLive, P.ItemRuleSet(curToken), curToken) end
 
 	local rS, rI = removedS, removedI
 	if rS > 0 or rI > 0 then
@@ -1900,16 +2110,51 @@ function P.MoveFocus(cat, name, target)
 	return true
 end
 
+-- 护符在不同来源里会出现「护符:技能」「护符: 技能」「护符·技能」等写法。
+-- 旧版 SameItem 只做精确匹配 + 冒号后缀匹配，导致高优先级护符认不出来，低优先级护符就能覆盖它。
+local function NormalItemName(s)
+	s = tostring(s or "")
+	s = string.gsub(s, "^%s+", "")
+	s = string.gsub(s, "%s+$", "")
+	for _, sep in ipairs(P.LEGEND_SEPS or {}) do
+		if sep ~= ":" then s = string.gsub(s, sep, ":") end
+	end
+	s = string.gsub(s, "%s*:%s*", ":")
+	return s
+end
+P.NormalItemName = NormalItemName
+
 function P.SameItem(a, b)
 	if not a or not b or a == "" or b == "" then return false end
 	a, b = tostring(a), tostring(b)
 	if a == b then return true end
+	local na, nb = NormalItemName(a), NormalItemName(b)
+	if na == nb then return true end
+
+	local okCA, ca = pcall(P.CanonId, a)
+	local okCB, cb = pcall(P.CanonId, b)
+	if okCA and okCB and ca and cb and ca == cb then return true end
+
+	local ba, sa = string.match(na, "^([^:]+):(.+)$")
+	local bb, sb = string.match(nb, "^([^:]+):(.+)$")
+	if ba and bb then
+		if sa == sb then return true end
+		local ka = P.SpellKeyByName and P.SpellKeyByName(sa) or nil
+		local kb = P.SpellKeyByName and P.SpellKeyByName(sb) or nil
+		if ka and kb and ka == kb then return true end
+		return false
+	end
+	-- 装备栏有时只给基础名（不带技能后缀），允许它匹配同基础名的任一变体。
+	if ba and not bb and P.SpellKeyByName and P.SpellKeyByName(sa) then
+		return na == nb or ba == nb
+	end
+	if bb and not ba and P.SpellKeyByName and P.SpellKeyByName(sb) then
+		return nb == na or bb == na
+	end
+
 	local okA, ka = pcall(P.ItemKeyOf, a)
 	local okB, kb = pcall(P.ItemKeyOf, b)
 	if okA and okB and ka and kb and ka == kb then return true end
-	local sa = string.match(a, ":([^:]+)$")
-	local sb = string.match(b, ":([^:]+)$")
-	if sa and sb and sa == sb then return true end
 	return false
 end
 
@@ -1933,17 +2178,53 @@ function P.WornAmulet()
 	return nil, nil
 end
 
+-- 护符优先级统一取自「构筑·护符」顺序，后面补上优先级规则里出现但没进构筑的护符。
+-- 这样即使构筑列表漏了某项，规则本身仍然能保护已佩戴的高优先级护符。
+function P.AmuletPriority(name)
+	if not name or name == "" then return nil end
+	local list = P.FocusList("amulet") or {}
+	for i, v in ipairs(list) do
+		if P.SameItem(v, name) then return i end
+	end
+	local rank = #list
+	local rules = P.ActiveRules() or {}
+	for _, r in ipairs(rules) do
+		if type(r) == "table" and P.KindOf(r.kind) == "item" then
+			local okCat, cat = pcall(P.CatOfRule, r)
+			if okCat and cat == "amulet" then
+				local rn = P.RuleDisplayName(r)
+				local inFocus = false
+				for _, v in ipairs(list) do
+					if P.SameItem(v, rn) then inFocus = true; break end
+				end
+				if not inFocus then
+					rank = rank + 1
+					if P.SameItem(rn, name) then return rank end
+				end
+			end
+		end
+	end
+	return nil
+end
+
 function P.AmuletBlock(card)
 	if type(card) ~= "table" then return false end
+	local isAmulet = (card.mode == "amulet" or card.slot == "amulet")
+	if not isAmulet then
+		local okE, e = pcall(P.ItemEntry, card._cname or card._name or "")
+		if okE and e and e.slot == "amulet" then isAmulet = true end
+	end
+	if not isAmulet then return false end
 
-	if card.mode ~= "amulet" then return false end
 	local worn = P.WornAmulet()
 	if not worn or worn == "" then return false end
-	if P.SameItem(worn, card._name) then return false end
-	local wp = P.BuildPosAny("amulet", worn)
+	if P.SameItem(worn, card._cname or card._name) then return false end
+
+	local wp = P.AmuletPriority(worn)
 	if not wp then return false end
-	local cp = P.BuildPosAny("amulet", card._name)
-	if not cp then return false end
+	local cp = P.AmuletPriority(card._cname or card._name)
+	-- 已佩戴护符有优先级，而新护符不在构筑/规则里：它属于最低优先级，不能覆盖。
+	if not cp then return true, worn, wp, nil end
 	if cp <= wp then return false end
 	return true, worn, wp, cp
 end
@@ -2204,11 +2485,27 @@ function P.RulePicksUsed(r)
 	return a
 end
 
-function P.ItemPicks(name)
+-- 构筑条里的名字、卡牌上的显示名和规范 id 可能不一致（护符尤其常见），
+-- 查询时三种写法都试一遍，避免「获得 N 次」永远显示成 1。
+function P.ItemPicks(name, lspell)
 	local st = P.State
-	if type(st) ~= "table" or type(st.itemPicks) ~= "table" then return 1 end
-	local n = tonumber(st.itemPicks[tostring(name)])
-	if n and n > 0 then return n end
+	local key = tostring(name or "")
+	local cid = nil
+	local ok, canon = pcall(P.CanonId, name, lspell)
+	if ok and canon and canon ~= "" then cid = tostring(canon) end
+	local db = BDPickerDB
+	if cid and type(db) == "table" and type(db.pickCount) == "table" then
+		local pc = tonumber(db.pickCount["item:" .. cid])
+		if pc and pc > 0 then return pc end
+	end
+	if type(st) == "table" and type(st.itemPicks) == "table" then
+		if cid and cid ~= key then
+			local n = tonumber(st.itemPicks[cid])
+			if n and n > 0 then return n end
+		end
+		local n = tonumber(st.itemPicks[key])
+		if n and n > 0 then return n end
+	end
 	return 1
 end
 
@@ -2223,7 +2520,10 @@ function P.NotePicked(card)
 	local st0 = P.State
 	if type(st0) == "table" and st0.itemCountedCard == card then return end
 	if type(db.pickCount) ~= "table" then db.pickCount = {} end
-	local id = "item:" .. P.CanonId(card._cname or card._name, card._lspell)
+	local ok, canon = pcall(P.CanonId, card._cname or card._name, card._lspell)
+	local cid = (ok and canon and canon ~= "") and tostring(canon)
+		or ("I:" .. tostring(card._cname or card._name or ""))
+	local id = "item:" .. cid
 	db.pickCount[id] = (tonumber(db.pickCount[id]) or 0) + 1
 	local st = P.State
 	if type(st) == "table" then
@@ -2232,6 +2532,13 @@ function P.NotePicked(card)
 		if nm then
 			nm = tostring(nm)
 			st.itemPicks[nm] = (tonumber(st.itemPicks[nm]) or 0) + 1
+		end
+		if cid and cid ~= nm then
+			st.itemPicks[cid] = (tonumber(st.itemPicks[cid]) or 0) + 1
+		end
+		if card._cname and tostring(card._cname) ~= nm and tostring(card._cname) ~= cid then
+			local cn = tostring(card._cname)
+			st.itemPicks[cn] = (tonumber(st.itemPicks[cn]) or 0) + 1
 		end
 	end
 	if type(st) == "table" then st.itemCountedCard = card end
@@ -5003,34 +5310,48 @@ function P.ToggleCollapse()
 	end
 end
 
-function P.TallySkipGold(goldNow)
-	local g = tonumber(goldNow)
-	if g == nil then return end
-	local prev = tonumber(state.prevGold)
-	if prev == nil then return end
-	local sk = tonumber(state.skipRewardPrev) or tonumber(state.skipReward) or 0
-	if g > prev and sk > 0 and (g - prev) == sk then
-		state.skipGold = (tonumber(state.skipGold) or 0) + (g - prev)
-		state.prevGold = g
-		P.UpdateStatSnapshot()
-		if P.UpdateStats then pcall(P.UpdateStats) end
+-- sk 是「跳过本手可获得的金币」（客户端文案 Skip +N gold）。
+-- 自动跳过时记下当时的 sk，下一手牌到达后入账；手动跳过仍按金币增量等于 sk 识别。
+function P.TallySkipGold(goldNow, reward, pending)
+	local r = tonumber(reward)
+	if not r or r <= 0 then return false end
+	if state.skipCreditHand == state.hand then return false end
+	local g, prev = tonumber(goldNow), tonumber(state.prevGold)
+	local ok
+	if pending then
+		ok = (g == nil or prev == nil or g >= prev)
+	else
+		ok = (g ~= nil and prev ~= nil and (g - prev) == r)
 	end
+	if not ok then return false end
+	state.skipGold = (tonumber(state.skipGold) or 0) + r
+	state.skipCreditHand = state.hand
+	state.skipPending = nil
+	P.Log("跳过奖励 +%d 金币（本局累计 %d）", r, state.skipGold)
+	P.UpdateStatSnapshot()
+	if P.UpdateStats then pcall(P.UpdateStats) end
+	return true
 end
 
 function P.UpdateStatSnapshot()
 	local rr = tonumber(state.rr)
-	local bn = tonumber(state.bn)
 	if rr == nil then return end
+	local bn = tonumber(state.bn)
 	local learned = tonumber(BDPickerDB.maxRr) or 1
+	if learned < 1 then learned = 1 end
 	local handR = tonumber(state.handRR)
 	if handR == nil then handR = rr end
 	if handR < 0 then handR = 0 end
+	local goldR = tonumber(state.goldRerolls) or 0
+	if goldR < 0 then goldR = 0 end
 	local usedFree = handR - rr
 	if usedFree < 0 then usedFree = 0 end
-	if rr <= 0 then usedFree = handR end
-	local totalR = handR
+	if usedFree > handR then usedFree = handR end
+	local usedR = usedFree + goldR
+	-- 免费刷新是本手初始上限，金币刷新是额外机会；分子分母必须同口径
+	local totalR = handR + goldR
 	if totalR <= 0 then totalR = learned end
-	local usedR = usedFree + (tonumber(state.goldRerolls) or 0)
+	if usedR > totalR then usedR = totalR end
 	local totalB = math.max(tonumber(BDPickerDB.maxBn) or 0, bn or 0)
 	local usedB = totalB - (bn or 0)
 	if usedB < 0 then usedB = 0 end
@@ -5052,17 +5373,20 @@ function P.UpdateStats()
 	local usedB, totalB = tonumber(state.statBUsed), tonumber(state.statBTotal)
 	if usedR == nil or usedB == nil then
 		local rr = tonumber(state.rr) or 0
-		local handR = tonumber(state.handRR) or 0
-		totalR = totalR or math.max(handR, tonumber(BDPickerDB.maxRr) or 1, rr)
-		usedR = handR - rr + (tonumber(state.goldRerolls) or 0)
-		if usedR < 0 then usedR = 0 end
+		local handR = tonumber(state.handRR) or rr
+		local goldR = tonumber(state.goldRerolls) or 0
+		if goldR < 0 then goldR = 0 end
+		totalR = totalR or (handR + goldR)
+		if not totalR or totalR <= 0 then totalR = tonumber(BDPickerDB.maxRr) or 1 end
+		usedR = math.max(0, math.min(handR - rr, handR)) + goldR
+		if usedR > totalR then usedR = totalR end
 		local bn = tonumber(state.bn) or 0
 		totalB = totalB or math.max(tonumber(BDPickerDB.maxBn) or 0, bn)
 		usedB = totalB - bn
 		if usedB < 0 then usedB = 0 end
 	end
 	local gold = tonumber(state.skipGold) or 0
-	panel._stats:SetText(string.format("|cff8d8878刷新(%d/%d) 放逐(%d/%d) 跳过(%d)|r",
+	panel._stats:SetText(string.format("|cff8d8878刷新(%d/%d) 放逐(%d/%d) 跳过金币(%d)|r",
 		usedR, totalR, usedB, totalB, gold))
 end
 
@@ -5289,6 +5613,7 @@ local function OnCards(msg)
 	state.kind = kind
 	state.kindRaw = f.kind
 
+	local prevSkipReward = state.skipReward
 	state.skipReward = tonumber(f.sk) or 0
 	state.gold = tonumber(f.gold)
 	if state.lastAction ~= "reroll" then state.rerollChain = 0 end
@@ -5298,7 +5623,9 @@ local function OnCards(msg)
 		local rr = tonumber(f.rr) or 0
 		local bn = tonumber(f.bn) or 0
 		local runGold = (AZS_RUN and tonumber(AZS_RUN.gold)) or nil
-		P.TallySkipGold(runGold)
+		local skipPending = (state.skipPending == true)
+		P.TallySkipGold(runGold, prevSkipReward, skipPending)
+		state.skipPending = nil
 		local prevRR, prevBn, prevGold = state.prevRR, state.prevBn, state.prevGold
 		local sameHand, newHand = false, (prevRR == nil)
 		if prevRR ~= nil then
@@ -5473,9 +5800,9 @@ function P.CanSkip()
 	if Busy and Busy() then return false, "游戏正在处理上一手牌" end
 	local sk = tonumber(f.sk) or 0
 	if sk > 0 and not BDPickerDB.skipUseGold then
-		return false, "跳过要给金币，但“跳过用金币”是关的"
+		return false, string.format("跳过可得 %d 金币，但“跳过奖励金币”是关的", sk)
 	end
-	return true, sk > 0 and string.format("跳过会花 %d 金币", sk) or "跳过不花金币"
+	return true, sk > 0 and string.format("跳过可得 %d 金币", sk) or "跳过没有金币奖励"
 end
 
 function P.ClickButton(name)
@@ -5558,8 +5885,12 @@ function P.NoteRunTick()
 		state.goldRerolls = 0
 		state.prevRR, state.prevBn, state.prevGold = nil, nil, nil
 		state.skipRewardPrev = nil
+		state.skipPending = nil
+		state.skipCreditHand = nil
 		P.ResetStatSnapshot()
 		if P.ApplyRulesNow then pcall(P.ApplyRulesNow, true) end
+		state.debugRunId = nil
+		if P.NewDebugRun then pcall(P.NewDebugRun) end
 		state.learned = {}
 		state.knownRank = {}
 		state.itemPicks = {}
@@ -5742,12 +6073,18 @@ function P.Plan(dry)
 		scoreOpen[cat] = ((cats[cat] or 0) < need)
 	end
 
-	local ruleIdx, ruleScore = nil, nil
+	-- 规则优先级是硬约束：先比规则顺序（_rule 越小越高），同优先级再比分数。
+	-- 旧版只比 _score，基础分过高时低优先级规则会反超高优先级规则。
+	local ruleIdx, ruleScore, rulePrio = nil, nil, nil
 	local rawIdx, rawScore = nil, nil
 	for i, card in ipairs(state.cards) do
 		if not card._capped and not card._noReplace and (card._score or 0) >= (db.minScore or 0) then
 			if card._rule ~= nil then
-				if not ruleIdx or (card._score or 0) > ruleScore then ruleIdx, ruleScore = i, card._score end
+				local prio = tonumber(card._rule) or 1e9
+				if not ruleIdx or prio < rulePrio
+					or (prio == rulePrio and (card._score or 0) > ruleScore) then
+					ruleIdx, ruleScore, rulePrio = i, card._score, prio
+				end
 			end
 			local open
 			if isItem then open = scoreOpen[P.CardCat(card)] and true or false
@@ -5772,13 +6109,15 @@ function P.Plan(dry)
 	local okReroll, whyReroll = P.CanReroll()
 	local okSkip, whySkip = P.CanSkip()
 
-	local lastPick, lastScore, lastHit = nil, nil, false
+	local lastPick, lastScore, lastPrio, lastHit = nil, nil, nil, false
 	if ruleIdx == nil and okReroll == false and okSkip then
 		for i, card in ipairs(state.cards) do
 			if not card._capped and not card._noReplace and card._lastRule ~= nil
 				and (card._lastScore or 0) >= (db.minScore or 0) then
-				if not lastPick or (card._lastScore or 0) > (lastScore or -1e9) then
-					lastPick, lastScore = i, card._lastScore
+				local prio = tonumber(card._lastRule) or 1e9
+				if not lastPick or prio < lastPrio
+					or (prio == lastPrio and (card._lastScore or 0) > (lastScore or -1e9)) then
+					lastPick, lastScore, lastPrio = i, card._lastScore, prio
 				end
 			end
 		end
@@ -5797,8 +6136,8 @@ function P.Plan(dry)
 		rerollWhy = whyReroll, skipWhy = whySkip,
 		rerolls = state.rerollChain or 0,
 		blockedIdx = blockedIdx, blockedWorn = blockedWorn,
-		ruleIdx = ruleIdx, ruleScore = ruleScore, rawIdx = rawIdx,
-		fallback = fallback, lastRule = lastHit,
+		ruleIdx = ruleIdx, ruleScore = ruleScore, rulePrio = rulePrio, rawIdx = rawIdx,
+		lastPrio = lastPrio, fallback = fallback, lastRule = lastHit,
 		scoreOpen = scoreOpen, ruleCats = cats,
 	}
 	if plan.canReroll == false then plan.canReroll = false end
@@ -5911,7 +6250,209 @@ function P.Plan(dry)
 	return plan
 end
 
-local function DoPick(i)
+local DEBUG_MAX_BYTES = 1024 * 1024 * 1024 -- 1GB 软上限（SavedVariables 无法真正切文件）
+
+local function PlainText(s)
+	s = tostring(s or "")
+	s = string.gsub(s, "|c%x%x%x%x%x%x%x%x", "")
+	s = string.gsub(s, "|r", "")
+	return s
+end
+
+local function CardAffixes(card)
+	if state.kind == "spell" or card._lines then
+		local out = {}
+		for _, l in ipairs(card._lines or {}) do
+			local label = P.LINE_CN[l.code] or tostring(l.code)
+			local n = tonumber(l.n) or 0
+			if l.code == "c" then out[#out + 1] = label .. "-" .. n .. "%"
+			elseif l.code == "t" then out[#out + 1] = label .. "+" .. n
+			else out[#out + 1] = label .. "+" .. n .. "%" end
+		end
+		return table.concat(out, "、")
+	end
+	local out = {}
+	for part in string.gmatch((card.effect or "") .. ",", "([^,]+)") do
+		local v = string.gsub(part, "^%s+", "")
+		v = string.gsub(v, "%s+$", "")
+		if v ~= "" then out[#out + 1] = v end
+	end
+	local hits = {}
+	for _, aff in ipairs(P.ITEM_AFFIX_ORDER) do
+		if P.AffixHit("item", card, aff) then hits[#hits + 1] = aff end
+	end
+	if #hits > 0 then
+		return table.concat(hits, "、") .. "｜原文：" .. table.concat(out, " · ")
+	end
+	return table.concat(out, " · ")
+end
+
+local function RuleDesc(r, idx)
+	if type(r) ~= "table" then return "" end
+	local rr = tonumber(r.rarity)
+	local rar = (rr and rr >= 0) and (P.RARITY_CN[rr] or tostring(rr)) or "不限"
+	local aff = r.affix or "不限"
+	if P.LINE_CN[aff] then aff = P.LINE_CN[aff] end
+	local picks = tonumber(r.picks) or 0
+	return string.format("规则#%d %s｜%s｜%s｜上限%s", tonumber(idx) or 0,
+		P.RuleDisplayName(r), rar, aff, picks > 0 and tostring(picks) or "不限")
+end
+
+local function DecisionText(plan)
+	if not plan then return "无决策记录" end
+	if plan.lastRule then return "兜底升级命中规则" end
+	if plan.ruleHit then return "命中优先级规则" end
+	if plan.fallback then return "综合评分兜底（未命中优先级规则）" end
+	if plan.noRules then return "本类无规则，按算法自动选" end
+	return "未命中规则"
+end
+
+local function CopySimple(v)
+	if type(v) ~= "table" then return v end
+	local out = {}
+	for k, x in pairs(v) do out[k] = CopySimple(x) end
+	return out
+end
+
+local function EstimateBytes(v, depth)
+	if depth > 10 then return 0 end
+	local t = type(v)
+	if t == "string" then return #v + 2 end
+	if t == "number" then return 14 end
+	if t == "boolean" then return 6 end
+	if t ~= "table" then return 4 end
+	local n = 16
+	for k, x in pairs(v) do
+		n = n + EstimateBytes(k, depth + 1) + EstimateBytes(x, depth + 1) + 4
+	end
+	return n
+end
+
+-- WoW 插件不能写本地文件：每局一个独立记录表，等效于「一个调试文件」。
+-- 开头写职业、角色/服务器和本局使用的构筑（含全部规则）。
+function P.NewDebugRun()
+	local db = BDPickerDB
+	if type(db) ~= "table" then return nil end
+	if type(db.debugRuns) ~= "table" then db.debugRuns = {} end
+	db.debugSeq = (tonumber(db.debugSeq) or 0) + 1
+	local stamp = (type(time) == "function") and time() or 0
+	local id = string.format("run%04d-%s", db.debugSeq, tostring(stamp))
+	local className, classToken = UnitClass("player")
+	local build = db.builds and db.builds[db.buildIdx or 1] or {}
+	local run = {
+		id = id,
+		at = stamp ~= 0 and stamp or nil,
+		player = UnitName("player"),
+		realm = GetRealmName and GetRealmName() or nil,
+		class = { name = className, token = classToken },
+		bd = {
+			name = build.name or "",
+			index = tonumber(db.buildIdx) or 1,
+			rules = CopyRules(db.rules or {}),
+			rulesSig = P.RulesSignature(db.rules or {}),
+			focus = CopySimple(db.focus or {}),
+		},
+		maxBytes = DEBUG_MAX_BYTES,
+		bytes = 0,
+		hands = {},
+		truncated = false,
+	}
+	db.debugRuns[id] = run
+	state.debugRunId = id
+	-- 手号每局从 1 重新开始，必须一起重置，否则会出现整局 hands 为空。
+	state.recordedHand = nil
+	P.Log("调试记录新建一局：%s（职业 %s / 方案 %s / 规则 %d 条）", id,
+		tostring(classToken), tostring(build.name), #(db.rules or {}))
+	return run
+end
+
+-- 每手牌真正被选中时写一条记录到当前局；不限手数，只按 1GB 字节软上限停止写入。
+function P.RecordDebugHand(i, source)
+	local db = BDPickerDB
+	if type(db) ~= "table" then return end
+	if state.recordedHand == state.hand then return end
+	local idx = tonumber(i) or 0
+	local card = state.cards[idx]
+	if not card then return end
+	state.recordedHand = state.hand
+
+	local run = (type(db.debugRuns) == "table" and state.debugRunId)
+		and db.debugRuns[state.debugRunId] or nil
+	if not run then run = P.NewDebugRun() end
+	if not run or run.truncated then return end
+
+	local plan = state.plan
+	local active = P.ActiveRules() or {}
+	local ruleList = {}
+	for j, r in ipairs(active) do
+		local line = RuleDesc(r, j)
+		if line ~= "" then ruleList[#ruleList + 1] = line end
+	end
+	local cards = {}
+	for j, c in ipairs(state.cards) do
+		local okP, prio = pcall(P.AmuletPriority, c._cname or c._name)
+		cards[j] = {
+			idx = j,
+			name = PlainText(c._name or c.name or "?"),
+			canonical = PlainText(c._cname or c._name or ""),
+			rarity = tonumber(c.rarity) or 0,
+			rarityName = P.RARITY_CN[tonumber(c.rarity) or 0] or "?",
+			affixes = PlainText(CardAffixes(c)),
+			effect = PlainText(c.effect or ""),
+			detail = PlainText(c.detail or ""),
+			base = math.floor((tonumber(c._base) or 0) * 100 + 0.5) / 100,
+			score = math.floor((tonumber(c._score) or 0) * 100 + 0.5) / 100,
+			ruleIdx = c._rule,
+			rule = PlainText(RuleDesc(c._ruleObj, c._rule)),
+			ruleWhy = PlainText(c._ruleWhy or ""),
+			capped = c._capped and true or nil,
+			noReplace = c._noReplace and true or nil,
+			amuletPriority = (okP and prio) or nil,
+			lastRule = c._lastRule,
+			lastRuleDesc = PlainText(RuleDesc(c._lastRuleObj, c._lastRule)),
+		}
+	end
+	local okW, wornName = false, nil
+	if state.kind == "jewel" and P.WornAmulet then okW, wornName = pcall(P.WornAmulet) end
+	local rec = {
+		at = (type(time) == "function") and time() or nil,
+		hand = state.hand,
+		kind = state.kind,
+		source = source or "auto",
+		pickIdx = idx,
+		pickName = PlainText(card._name or card.name or "?"),
+		reason = DecisionText(plan),
+		good = plan and plan.good and true or false,
+		ruleHit = plan and plan.ruleHit and true or false,
+		fallback = plan and plan.fallback and true or false,
+		lastRule = plan and plan.lastRule and true or false,
+		rulePrio = plan and plan.rulePrio or nil,
+		lastPrio = plan and plan.lastPrio or nil,
+		wornAmulet = (okW and wornName ~= "" and wornName) or nil,
+		blockedIdx = plan and plan.blockedIdx or nil,
+		blockedWorn = plan and plan.blockedWorn or nil,
+		banishIdx = plan and plan.banishIdx or nil,
+		rulesSig = P.RulesSignature(active),
+		activeSig = tostring(RSN.sig or ""),
+		dbSig = P.RulesSignature(db.rules or {}),
+		rules = ruleList,
+		ruleSnap = CopyRules(active),
+		cards = cards,
+	}
+	local bytes = EstimateBytes(rec)
+	if (tonumber(run.bytes) or 0) + bytes > DEBUG_MAX_BYTES then
+		run.truncated = true
+		run.truncatedAt = (type(time) == "function") and time() or nil
+		run.truncatedBytes = tonumber(run.bytes) or 0
+		P.Log("调试记录已达 1GB 软上限，停止写入（%s）", tostring(run.id))
+		return
+	end
+	run.bytes = (tonumber(run.bytes) or 0) + bytes
+	run.hands[#run.hands + 1] = rec
+	P.Log("调试记录：%s 第%d手 选#%d %s", tostring(run.id), state.hand, idx, rec.pickName)
+end
+
+local function DoPick(i, source)
 	local gamePick = _G.AZS_PickCard
 	local ok = false
 	if type(gamePick) == "function" then
@@ -5921,6 +6462,7 @@ local function DoPick(i)
 		pcall(AZS.SendCommand, "pick " .. i)
 		ok = true
 	end
+	if ok then pcall(P.RecordDebugHand, i, source) end
 	return ok
 end
 
@@ -5990,6 +6532,7 @@ function P.TryAutoPick(driver)
 		if type(_G.Skip) == "function" then ok = pcall(_G.Skip) end
 		if not ok then ok = SendCmd("skip") end
 		if not ok then ok = P.ClickButton("AZSCardsSkip") end
+		if ok then state.skipPending = true end
 		P.Recent(string.format("自动跳过%s", ok and "" or "（没能点动按钮）"))
 		if P.UpdateStats then pcall(P.UpdateStats) end
 		P.Log("自动跳过（%s）", ok and "已发出" or "失败")
@@ -6041,9 +6584,11 @@ function P.TryAutoPick(driver)
 	w.tries = (w.tries or 0) + 1
 
 	local ok
-	if w.tries == 1 then ok = DoPick(w.idx) else ok = RawPick(w.idx) end
+	if w.tries == 1 then ok = DoPick(w.idx, "auto") else ok = RawPick(w.idx) end
 	P.Log("第%d次尝试 pick %d（%s）", w.tries, w.idx, ok and "已发出" or "失败")
 	if w.tries == 1 then
+		-- 即使 AZS_PickCard 因护符替换确认框而没有真正发出 pick，也要留下这一手的决策记录。
+		if P.RecordDebugHand then pcall(P.RecordDebugHand, w.idx, "auto") end
 		P.Accumulate(card)
 		P.lastTryReason = string.format("第1次尝试选 #%d %s（%s）", w.idx, tostring(w.name), ok and "已发出" or "失败")
 
@@ -6241,7 +6786,7 @@ function P.Help()
 	Print("|cffffffff/bdp reroll on|off|r     自动刷新（没有优先项时）")
 	Print("|cffffffff/bdp skip on|off|r       自动跳过（刷不出来时）")
 	Print("|cffffffff/bdp gold reroll on|off|r 刷新允许花金币")
-	Print("|cffffffff/bdp gold skip on|off|r   跳过允许花金币")
+	Print("|cffffffff/bdp gold skip on|off|r   有金币奖励时才允许跳过")
 	Print("|cffffffff/bdp gap 2|r     自动操作每一步之间的间隔（秒，最小 1）")
 	Print("|cffffffff/bdp min 50|r    低于该分不自动选")
 	Print("|cffffffff/bdp cap 奉献 等级 10|r  设目标（等级/伤害/范围/冷却/吸收/暴击几率/暴击伤害/持续时间）")
@@ -6320,7 +6865,7 @@ local function HandleCommand(msg)
 			if a == "reroll" or a == "刷新" then
 				BDPickerDB.rerollUseGold = on; Print("刷新用金币 = " .. (on and "开" or "关"))
 			elseif a == "skip" or a == "跳过" then
-				BDPickerDB.skipUseGold = on; Print("跳过用金币 = " .. (on and "开" or "关"))
+				BDPickerDB.skipUseGold = on; Print("跳过奖励金币 = " .. (on and "开" or "关"))
 			else
 				Print("用法 /bdp gold reroll on  或  /bdp gold skip off")
 			end
@@ -6359,7 +6904,7 @@ local key
 	elseif cmd == "pick" then
 		local best = BestIndex()
 		if not best then Print("当前没有卡片") return end
-		local ok = DoPick(best)
+		local ok = DoPick(best, "manual")
 		Print(string.format("手动选 #%d %s（%s）", best, (state.cards[best] or {})._name or "?",
 			ok and "已发出" or "失败"))
 	elseif cmd == "ctest" or cmd == "confirm" then
@@ -6632,13 +7177,20 @@ loader:SetScript("OnEvent", function(self, event, name)
 	if P.ApplyHideMicroRow then pcall(P.ApplyHideMicroRow) end
 
 	AZS.On("AZSCARDS", OnCards)
+	-- 装备变化会改变「已佩戴护符」及其优先级，必须重算 noReplace，否则旧判断会放行替换。
+	AZS.On("AZSGEAR", function()
+		if P.Rescore then pcall(P.Rescore) end
+	end)
 	AZS.On("AZSEND", function()
 		P.Log("AZSEND")
 		state.cards = {}
 		state.plan = nil
 		state.banished = {}
 		state.lastRuleMarks = {}
-		P.TallySkipGold(AZS_RUN and AZS_RUN.gold)
+		if state.skipPending then
+			P.TallySkipGold(AZS_RUN and AZS_RUN.gold, state.skipReward, true)
+		end
+		state.skipPending = nil
 		state.prevRR, state.prevBn = nil, nil
 		state.learned = {}
 		state.knownRank = {}
@@ -6652,6 +7204,10 @@ loader:SetScript("OnEvent", function(self, event, name)
 	end)
 	AZS.On("AZSSPELLS", function()
 		if P.SyncOwnedSpells then pcall(P.SyncOwnedSpells) end
+		if P._sanitizePending then
+			P._sanitizePending = nil
+			if P.SanitizeBD then pcall(P.SanitizeBD) end
+		end
 		for _, one in ipairs(AZS_SPELLS or {}) do
 			if type(one) == "table" and one.key and P.LearnSpellTip then pcall(P.LearnSpellTip, one.key) end
 		end

@@ -7,13 +7,14 @@ BDPicker 读取游戏自己下发的 `AZSCARDS` 报文，按你自己设的优�
 
 > 非官方插件，与游戏开发方无关。使用风险自负。
 
-当前版本 **v2.16.56**。安装包见 [Releases](https://github.com/leonlincc/BDPicker/releases)。
+当前版本 **v2.16.60**。安装包见 [Releases](https://github.com/leonlincc/BDPicker/releases)。
 
 ## 功能
 
 - **优先级规则** —— 按「名字 + 词条 + 稀有度」匹配，从上到下第一条命中即生效。
 - **四类构筑** —— 技能 / 戒指 / 饰品 / 护符。每套构筑方案自带独立的规则 *和* 独立的构筑列表，切方案就整套切换。
 - **构筑方案按职业区分** —— 方案带职业标签，列表里只显示当前职业的方案。
+- **安全删除方案** —— 当前职业只剩一个方案时禁用删除；点「删除」后按钮变为「确认删除」，再点一次执行删除。删除后不自动选中其它方案，同一按钮变为「撤销」，可恢复刚删的方案（含规则、构筑列表和选中状态）；点击任意其它方案后按钮恢复为「删除」。
 - **自动操作** —— 自动选技能 / 装备、自动刷新、自动跳过、自动放逐（需要先设上限并有放逐次数），每步间隔可调（最小 1 秒）。
 - **目标上限** —— 技能 / 物品都能设等级、伤害、范围、冷却、吸收、暴击几率、暴击伤害、持续时间等上限。
   属性只统计**当前这一局**，新局自动清零。
@@ -52,7 +53,7 @@ BDPicker 读取游戏自己下发的 `AZSCARDS` 报文，按你自己设的优�
 | `/bdp reroll on\|off` | 没有优先项时自动刷新 |
 | `/bdp skip on\|off` | 刷不出来时自动跳过 |
 | `/bdp gold reroll on\|off` | 允许花金币刷新 |
-| `/bdp gold skip on\|off` | 允许花金币跳过 |
+| `/bdp gold skip on\|off` | 跳过有金币奖励时才允许自动跳过（跳过本身不花金币） |
 | `/bdp gap 2` | 自动操作每步之间的间隔（秒，1–60） |
 | `/bdp min 50` | 低于该分不自动选 |
 | `/bdp cap <名字> <字段> <数值>` | 设目标上限 |
@@ -60,6 +61,21 @@ BDPicker 读取游戏自己下发的 `AZSCARDS` 报文，按你自己设的优�
 | `/bdp diag` | 诊断：哪几条驱动在跑、最近日志 |
 | `/bdp pool` | 查看已学到的「技能 → 词条」表 |
 | `/bdp scale 0.85` | 设置窗口缩放（0 = 自动） |
+
+主窗口底部统计口径：`刷新(已用/可用)` 中可用次数 = 本手免费刷新上限 + 已花金币刷新次数；
+`跳过金币(N)` 是跳过手牌累计获得的金币，不是消耗。
+
+### 排查用的选卡记录
+
+WoW 插件不能写本地文件，记录保存在 `SavedVariables` 的 `BDPickerDB.debugRuns` 中：
+**每局一个独立条目**（`run0001-<时间戳>` 等），相当于一个按局分开的调试文件。
+每局条目的开头记录角色、服务器、**当前职业**和本局使用的**构筑名及全部规则**（含 focus 与规则签名）。
+之后每手记录整手牌的名字、词条、稀有度、基础分/得分、命中规则及原因、最终选择依据，
+以及该手生效的规则快照与签名。改动规则后仍可用旧记录核对当时的选择。
+
+不限制手数；单局有 1GB 字节软上限（`maxBytes` / `bytes` / `truncated`），达到后停止写入。
+需要排查时，把 `WTF\\Account\\<账号>\\SavedVariables\\BDPickerDB.lua` 提供给助手即可。
+游戏内没有查看命令，此功能仅供导出后人工核对。
 
 ## 语言
 
@@ -88,7 +104,7 @@ auto-pick, auto-reroll, auto-skip and auto-banish for you.
 
 > Unofficial fan-made addon. Not affiliated with the game's developer. Use at your own risk.
 
-Current version **v2.16.56**. Installer: [Releases](https://github.com/leonlincc/BDPicker/releases).
+Current version **v2.16.60**. Installer: [Releases](https://github.com/leonlincc/BDPicker/releases).
 
 ## Features
 
@@ -97,6 +113,10 @@ Current version **v2.16.56**. Installer: [Releases](https://github.com/leonlincc
   *and* its own build lists, so switching a plan switches everything together.
 - **Build plans are per class** — plans carry a class tag; the list only shows plans for the class you
   are currently playing.
+- **Safe plan deletion** — delete is disabled when only one plan is visible for the current class.
+  Click `Delete` and the button becomes `Confirm Delete`; click again to delete. No other plan is
+  auto-selected afterwards — the same button becomes `Undo` and restores the deleted plan with its
+  rules, build lists and selected state. Clicking any other plan turns the button back to `Delete`.
 - **Auto actions** — auto pick spell / gear, auto reroll, auto skip, auto banish (needs a cap and a
   banish charge), with a configurable step interval (min 1 s).
 - **Caps** — per-spell / per-item target caps (level, damage, area, cooldown, absorb, crit, crit damage,
@@ -124,7 +144,7 @@ Current version **v2.16.56**. Installer: [Releases](https://github.com/leonlincc
 | `/bdp reroll on\|off` | Auto reroll when nothing is prioritized |
 | `/bdp skip on\|off` | Auto skip when rerolls are unavailable |
 | `/bdp gold reroll on\|off` | Allow spending gold on rerolls |
-| `/bdp gold skip on\|off` | Allow spending gold on skips |
+| `/bdp gold skip on\|off` | Allow auto skipping only when the skip pays gold (skipping is free) |
 | `/bdp gap 2` | Seconds between auto steps (1–60) |
 | `/bdp min 50` | Do not auto pick below this score |
 | `/bdp cap <name> <field> <value>` | Set a target cap |
@@ -132,6 +152,76 @@ Current version **v2.16.56**. Installer: [Releases](https://github.com/leonlincc
 | `/bdp diag` | Diagnostics: which drivers are running, recent log |
 | `/bdp pool` | Learned "spell → affix" table |
 | `/bdp scale 0.85` | Settings window scale (0 = auto) |
+
+The panel footer shows `Rerolls(used/available)`: available = free rerolls for this hand plus gold
+rerolls already spent. `Skip gold(N)` is gold earned by skipping, not gold spent.
+
+### Pick-debug records
+
+Add-ons cannot write local files in WoW, so records live in `SavedVariables` under
+`BDPickerDB.debugRuns`, with **one entry per run** (`run0001-<timestamp>`, ...) — effectively one
+debug file per run. Each entry starts with the character, realm, **class**, and the build name plus
+**all rules** (and focus) used for that run. Every hand then stores all card names, affixes, rarity,
+base/final score, matched rule and reason, the final pick rationale, plus the rule snapshot/signature
+in effect at the time.
+
+No hand limit. A soft 1GB byte cap per run (`maxBytes` / `bytes` / `truncated`) stops further writes.
+There is no in-game command; when debugging, provide
+`WTF\Account\<account>\SavedVariables\BDPickerDB.lua` to the assistant.
+
+## 更新记录 / Changelog
+
+### v2.16.60（2026-12-05）
+
+- 修复低优先级规则覆盖高优先级规则：最终选卡现在先比较规则优先级，只有同优先级才比较基础分/最终分，不再靠加分间接保证优先级。
+- 修复高优先级护符被低优先级护符替换：`SameItem` 统一处理 `:`、`：`、`·`、`・` 与空格差异，并按规范 id / 技能后缀识别同一护符；护符防替换同时参考「构筑·护符」顺序和优先级规则，规则里有但构筑列表漏掉的护符也会受到保护。
+- 修复调试记录整局为空：新局开始会重置手号去重状态；即使护符替换确认框拦住了第一次 pick，也会记录这一手的完整决策。
+- 装备数据变化后自动重算当前手牌的护符防替换标记。
+
+### v2.16.60 (English)
+
+- Fixed low-priority rules overriding high-priority ones: the final pick now compares rule priority first and only uses scores as a tie-breaker within the same priority.
+- Fixed high-priority amulets being replaced by lower-priority ones: `SameItem` now normalizes `:` / `：` / `·` / `・` and whitespace, and compares canonical ids or spell suffixes. Amulet protection reads both the amulet build order and priority rules, so an amulet missing from the build list is still protected when its rule exists.
+- Fixed debug logs being empty for a whole run: the hand de-duplication state is reset for each new run, and a hand is logged even when the amulet replacement confirmation prevents the first pick from being sent.
+- Amulet replacement flags are recalculated whenever gear data changes.
+
+### v2.16.59（2026-12-05）
+
+- 修复跨职业导入：独立导入与合并导入现在都会按当前职业校验物品/护符规则，法师专属护符不会再进入圣骑士方案。
+- 修复载入清理失效：存档纠错改用严格物品集合（只含职业静态可出现的物品/护符，不再把“已出现”的观察项当合法目标），并严格按护符后缀对应技能判断职业归属。
+- 若载入时职业数据尚未就绪，会在收到职业/技能数据后自动再清理一次。
+
+### v2.16.59 (English)
+
+- Fixed cross-class imports: both standalone and merge imports now validate item/amulet rules against the current class, so mage-only amulet rules no longer enter a paladin plan.
+- Fixed save cleanup: sanitizing now uses a strict item set (only static class-valid items/amulets, excluding merely "seen" entries) and checks amulet spell ownership by suffix.
+- If class data is not ready at load time, cleanup is retried automatically once spell data arrives.
+
+### v2.16.58（2026-12-05）
+
+- 导入构筑字符串时会先询问导入方式：「合并到当前方案」把勾选的构筑内容与优先级规则追加到当前方案末尾；「独立导入新方案」则用导入内容新建一个独立方案。
+- 合并导入会沿用现有的类别勾选与职业校验：非本职业技能/技能规则仍会被跳过，构筑内容去重后追加。
+- 当前未选中方案时，导入直接按「独立导入新方案」处理。
+
+### v2.16.58 (English)
+
+- Importing a build string now asks how to import: `Merge into current plan` appends the selected build entries and priority rules to the end of the current plan; `Import as new plan` creates a separate plan.
+- Merge import honors the existing category checkboxes and class validation; off-class spells/rules are still skipped and build entries are de-duplicated before appending.
+- When no plan is selected, import falls back to `Import as new plan`.
+
+### v2.16.57（2026-12-05）
+
+- 修复主面板统计：护符获取次数改用「规范 id + 显示名」双键计数；刷新次数统一为「本手免费已用 + 金币刷新数」口径；跳过金钱按客户端 `sk` 奖励字段直接累计，面板文案改为「跳过金币(N)」。
+- 修复设置页：「刷新当前规则」按钮仅在规则有改动时显示。
+- 改版选卡调试记录：`BDPickerDB.debugRuns` 每局一条，表头记录职业与完整 BD 规则，不限手数，单局 1GB 软上限；移除游戏内调试命令，仅用于读取存档后排查。
+- BD 方案删除交互：当前职业只剩一个方案时禁用删除；原「删除」按钮按「删除 → 确认删除 → 删除后变撤销」状态切换；删除后不自动选中其它方案，点击其它方案后按钮恢复为「删除」。撤销会恢复方案规则、构筑列表与选中状态。
+
+### v2.16.57 (English)
+
+- Fixed panel stats: amulet pick counts now use canonical-id + display-name keys; reroll display uses a consistent "free used this hand + gold rerolls" formula; skip gold is accumulated directly from the client's `sk` reward field.
+- Settings: "Refresh current rules" is shown only when rules are dirty.
+- Reworked pick-debug records: `BDPickerDB.debugRuns`, one entry per run, class and full BD rules at the top, no hand limit, soft 1GB cap per run; in-game debug commands removed.
+- Safer build-plan deletion: disabled when only one plan is visible; the same button cycles `Delete → Confirm Delete → Undo`; deletion leaves no plan selected, and clicking another plan restores the `Delete` button. Undo restores rules, build lists and selection.
 
 ## Localization
 

@@ -10,6 +10,7 @@ local bdItems, bdMap = {}, {}
 local searchBox, customBox
 local tabBuild, tabAffix, tabSpell, tabItem, classLabel
 local bdInfo, runHeader, catHead, buildHeader, buildList, tabCats
+local delBtn
 local checks = {}
 local category = "spell"
 local tab = "build"
@@ -685,10 +686,11 @@ local function EnsureConfirm()
 		return b
 	end
 
-	local no = mkBtn("取消", 110, false)
+	local no = mkBtn("取消", 80, false)
 	no:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 14)
 	no:SetScript("OnClick", function()
 		HideConfirm()
+		if f._onNo then f._onNo() end
 	end)
 	local yes = mkBtn("一起删掉", 130, true)
 	yes:SetPoint("BOTTOMRIGHT", no, "BOTTOMLEFT", -10, 0)
@@ -696,24 +698,42 @@ local function EnsureConfirm()
 		HideConfirm()
 		if f._onYes then f._onYes() end
 	end)
+	local alt = mkBtn("独立导入", 130, false)
+	alt:SetPoint("BOTTOMRIGHT", yes, "BOTTOMLEFT", -10, 0)
+	alt:SetScript("OnClick", function()
+		HideConfirm()
+		if f._onAlt then f._onAlt() end
+	end)
+	alt:Hide()
+	f.btnNo, f.btnYes, f.btnAlt = no, yes, alt
 
 	f:Hide()
 	confirmFrame = f
 	return f
 end
 
-function S.Confirm(text, onYes, onNo)
+function S.Confirm(text, onYes, onNo, opts)
+	opts = opts or {}
 	local f = EnsureConfirm()
-	f._onYes, f._onNo = onYes, onNo
+	f._onYes, f._onNo, f._onAlt = onYes, onNo, opts.onAlt
 	local m = EnsureConfirmModal()
+	local level = tonumber(opts.level) or 700
 	if m then
-		m:SetFrameLevel(((frame and frame:GetFrameLevel()) or 600) + 150)
+		m:SetFrameLevel(level - 1)
 		m:Show()
 	end
 
 	f:SetFrameStrata("TOOLTIP")
-	f:SetFrameLevel(700)
+	f:SetFrameLevel(level)
 	if f.Raise then pcall(function() f:Raise() end) end
+	f.btnNo:SetText(opts.noText or "取消")
+	f.btnYes:SetText(opts.yesText or "一起删掉")
+	if opts.altText then
+		f.btnAlt:SetText(opts.altText)
+		f.btnAlt:Show()
+	else
+		f.btnAlt:Hide()
+	end
 	f.text:SetText(tostring(text or ""))
 	f:Show()
 	if PlaySound then pcall(PlaySound, "ig_mainmenu_button_click") end
@@ -1044,6 +1064,8 @@ function S.Build()
 		if cur then row.mark:Show() else row.mark:Hide() end
 		row.bg:SetTexture(1, 1, 1, cur and 0.12 or 0.05)
 		row:SetScript("OnClick", function(self)
+			-- 选中任意方案后，撤销删除机会失效，按钮恢复为「删除」。
+			S.buildUndo, S.buildDeleteArmed = nil, nil
 			local now = GetTime()
 			local dbl = (S.bdClickIdx == idx) and (now - (S.bdClickAt or 0) <= 0.5)
 			S.bdClickIdx, S.bdClickAt = idx, (dbl and nil) or now
@@ -1071,22 +1093,58 @@ function S.Build()
 	bdList.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, -88)
 
 	local newBtn = MakeButton(frame, 76, 20, "新建", function()
+		S.buildUndo, S.buildDeleteArmed = nil, nil
 		P.AddBuild()
 		S.Refresh()
 	end)
 	newBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X, -218)
 	local copyBtn = MakeButton(frame, 76, 20, "复制", function()
+		S.buildUndo, S.buildDeleteArmed = nil, nil
 		P.DuplicateBuild()
 		S.Refresh()
 	end)
 	copyBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 86, -218)
-	local delBtn = MakeButton(frame, 76, 20, "删除", function()
-		if P.RemoveBuild() then
-			P.Print("已删除当前构筑方案")
+
+	delBtn = MakeButton(frame, 76, 20, "删除", function()
+		if S.buildUndo then
+			if P.RestoreBuild(S.buildUndo) then
+				S.buildUndo = nil
+				P.Print("已撤销删除，构筑方案已恢复")
+			else
+				P.Print("撤销失败")
+			end
+			S.buildDeleteArmed = nil
 			S.Refresh()
-		else
-			P.Print("至少要留一个构筑方案")
+			return
 		end
+
+		if #bdItems <= 1 then
+			S.buildDeleteArmed = nil
+			P.Print("至少要留一个构筑方案，不能删除")
+			S.Refresh()
+			return
+		end
+		local target = tonumber(BDPickerDB.buildIdx) or 0
+		if target < 1 or not P.Builds()[target] then
+			P.Print("请先选中一个构筑方案")
+			S.Refresh()
+			return
+		end
+		if S.buildDeleteArmed ~= target then
+			S.buildDeleteArmed = target
+			P.Print("再点一次「确认删除」即可删除当前方案")
+			S.Refresh()
+			return
+		end
+		S.buildDeleteArmed = nil
+		local undo = P.RemoveBuild(target, true)
+		if undo then
+			S.buildUndo = undo
+			P.Print("已删除，当前未选中方案；点「撤销」可恢复")
+		else
+			P.Print("删除失败")
+		end
+		S.Refresh()
 	end)
 	delBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT_X + 172, -218)
 
@@ -1432,32 +1490,61 @@ do
 		end
 		local cats = {}
 		for _, cat in ipairs(P.EXPORT_CATS) do cats[cat] = CatOn(cat) end
-		local ok, res = P.ImportBuildData(data, mode, { cats = cats })
-		if not ok then
-			P.Print("导入失败：" .. tostring(res or "未知原因"))
+
+		local function DoImport(importMode)
+			local ok, res = P.ImportBuildData(data, importMode, { cats = cats })
+			if not ok then
+				P.Print("导入失败：" .. tostring(res or "未知原因"))
+				return
+			end
+			if type(res) ~= "table" then res = { added = res } end
+			if res.classBad then
+				P.Print(string.format("这个构筑的技能属于「%s」，不是当前职业：技能和技能规则都没导进去（无法导入），只导了物品",
+					tostring(res.clsName or "其他职业")))
+			end
+			if (res.skippedSpell or 0) > 0 and not res.classBad then
+				P.Print(string.format("有 %d 个技能不属于当前职业，已跳过（无法导入）", res.skippedSpell))
+			end
+			if (res.skippedRules or 0) > 0 then
+				P.Print(string.format("有 %d 条规则因为类别没勾选或职业不符被跳过", res.skippedRules))
+			end
+			if importMode == "build" then
+				P.Print(string.format("已独立导入构筑「%s」，追加到构筑列表最后（没有切过去，需要时点它一下）", tostring(res.name)))
+			elseif importMode == "merge" then
+				P.Print(string.format("已把勾选的 %d 项构筑内容、%d 条优先级规则追加到当前方案末尾",
+					res.added or 0, res.rulesAdded or 0))
+			else
+				P.Print(string.format("已把 %d 项技能/物品并进当前构筑的末尾", res.added or 0))
+			end
+			HideBI()
+			if S.Refresh then S.Refresh() end
+			if S.RefreshBuilds then S.RefreshBuilds() end
+			if S.RefreshRun then S.RefreshRun() end
+			if S.RefreshRules then S.RefreshRules() end
+		end
+
+		if mode == "build" then
+			if not P.CurrentBuild() then
+				P.Print("当前未选中方案，已按「独立导入」处理")
+				DoImport("build")
+				return
+			end
+			local lvl = ((biFrame and biFrame:GetFrameLevel()) or 600) + 40
+			S.Confirm("导入构筑字符串：\n"
+				.. "「合并到当前方案」= 只把勾选的内容追加到当前方案最后；\n"
+				.. "「独立导入新方案」= 用导入内容新建一个独立方案。",
+				function() DoImport("merge") end,
+				function() end,
+				{
+					yesText = "合并到当前方案",
+					noText = "取消",
+					altText = "独立导入新方案",
+					onAlt = function() DoImport("build") end,
+					level = lvl,
+				})
 			return
 		end
-		if type(res) ~= "table" then res = { added = res } end
-		if res.classBad then
-			P.Print(string.format("这个构筑的技能属于「%s」，不是当前职业：技能和技能规则都没导进去（无法导入），只导了物品",
-				tostring(res.clsName or "其他职业")))
-		end
-		if (res.skippedSpell or 0) > 0 and not res.classBad then
-			P.Print(string.format("有 %d 个技能不属于当前职业，已跳过（无法导入）", res.skippedSpell))
-		end
-		if (res.skippedRules or 0) > 0 then
-			P.Print(string.format("有 %d 条规则因为类别没勾选或职业不符被跳过", res.skippedRules))
-		end
-		if mode == "build" then
-			P.Print(string.format("已导入构筑「%s」，追加到构筑列表最后（没有切过去，需要时点它一下）", tostring(res.name)))
-		else
-			P.Print(string.format("已把 %d 项技能/物品并进当前构筑的末尾", res.added or 0))
-		end
-		HideBI()
-		if S.Refresh then S.Refresh() end
-		if S.RefreshBuilds then S.RefreshBuilds() end
-		if S.RefreshRun then S.RefreshRun() end
-		if S.RefreshRules then S.RefreshRules() end
+		DoImport(mode)
 	end
 
 
@@ -2054,8 +2141,16 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 	local chkRG = MakeCheck(frame, "刷新用金币", function() return BDPickerDB.rerollUseGold end,
 		function(v) BDPickerDB.rerollUseGold = v end, 18)
 
-	local chkSG = MakeCheck(frame, "跳过用金币", function() return BDPickerDB.skipUseGold end,
+	local chkSG = MakeCheck(frame, "跳过奖励金币", function() return BDPickerDB.skipUseGold end,
 		function(v) BDPickerDB.skipUseGold = v end, 18)
+	chkSG:SetScript("OnEnter", function(self)
+		P.TipShow(self, {
+			{ "跳过奖励金币", 1, 1, 1 },
+			{ "开：这手牌跳过能拿到金币时，才允许自动跳过。", 0.8, 0.8, 0.8 },
+			{ "关：即使跳过有金币奖励也不自动跳过。跳过本身不花金币。", 0.8, 0.8, 0.8 },
+		})
+	end)
+	chkSG:SetScript("OnLeave", function() P.TipHide() end)
 
 	local chkRow = MakeCheck(frame, "隐藏左下角按钮", function() return BDPickerDB.hideMicroRow end,
 		function(v)
@@ -2338,15 +2433,12 @@ ruleList = MakeScrollList(frame, RIGHT_W, 296, ROW_H, function(row, data, idx)
 		if not rulesBtn then return end
 		local st = P.RuleSnap or {}
 		if st.dirty then
-			rulesBtn:Show()
 			rulesBtn:SetAlpha(1)
 			rulesBtn.text:SetText("|cffffe08a刷新当前规则|r")
-		elseif st.btnHidden then
-			rulesBtn:Hide()
-		else
 			rulesBtn:Show()
-			rulesBtn:SetAlpha(0.4)
-			rulesBtn.text:SetText("刷新当前规则")
+		else
+			-- 规则没改动时不再显示（原来会显示半透明按钮）
+			rulesBtn:Hide()
 		end
 	end
 	S.RefreshRulesBtn()
@@ -2485,12 +2577,45 @@ function S.RefreshCatalog(filter)
 	end
 end
 
+function S.UpdateBuildActionButtons()
+	if not delBtn then return end
+	local builds = P.Builds()
+	local visible = #bdItems
+	local current = tonumber(BDPickerDB.buildIdx) or 0
+	local armed = S.buildDeleteArmed
+	if armed and (current < 1 or not builds[armed] or armed ~= current) then
+		S.buildDeleteArmed = nil
+		armed = nil
+	end
+	if S.buildUndo then
+		delBtn:Enable()
+		delBtn.text:SetText("|cffffd070撤销|r")
+	elseif visible <= 1 or current < 1 or not builds[current] then
+		delBtn:Disable()
+		delBtn.text:SetText("|cff666666删除|r")
+	else
+		delBtn:Enable()
+		delBtn.text:SetText(armed == current and "|cffffe08a确认删除|r" or "删除")
+	end
+	if not delBtn:IsEnabled() then delBtn:SetBackdropBorderColor(0.18, 0.18, 0.18, 1) end
+	delBtn:SetScript("OnEnter", function(self)
+		if not self:IsEnabled() then return end
+		self:SetBackdropBorderColor(0.9, 0.8, 0.3, 1)
+	end)
+	delBtn:SetScript("OnLeave", function(self)
+		self:SetBackdropBorderColor(0.32, 0.32, 0.32, 1)
+	end)
+end
+
 function S.RefreshBuilds()
 	if not bdList then return end
 	local builds = P.Builds()
 	local token = P.CurrentClassToken()
 	bdItems, bdMap = {}, {}
-	local curIdx = BDPickerDB.buildIdx or 1
+	local rawIdx = BDPickerDB.buildIdx
+	local curIdx = tonumber(rawIdx)
+	if rawIdx == nil then curIdx = 1 end
+	local noSelection = (curIdx == 0)
 	local hasCur = false
 	for i, b in ipairs(builds) do
 		if (not token) or (not b.cls) or (b.cls == token) then
@@ -2499,22 +2624,24 @@ function S.RefreshBuilds()
 			if i == curIdx then hasCur = true end
 		end
 	end
-	if token and #bdMap > 0 and not hasCur then
+	if token and #bdMap > 0 and not noSelection and not hasCur then
 		P.SwitchBuild(bdMap[1])
 	end
 	bdList.SetItems(bdItems)
 	local cur = P.CurrentBuild()
+	local curName = cur and cur.name or (noSelection and "未选中" or "?")
 if S.ruleHead then
 
 	local lbl = (category == "spell") and "技能" or "物品"
 	S.ruleHead:SetText("优先级规则 · " .. lbl ..
-		" |cff888888· |r|cffffe0a0" .. tostring(cur and cur.name or "?") .. "|r")
+		" |cff888888· |r|cffffe0a0" .. tostring(curName) .. "|r")
 end
 if bdInfo then
 	bdInfo:SetText(string.format("|cff888888当前方案：%s · 技能规则 %d 条 / 物品规则 %d 条%s|r",
-		tostring(cur and cur.name or "?"), P.RuleCount("spell"), P.RuleCount("item"),
+		tostring(curName), P.RuleCount("spell"), P.RuleCount("item"),
 		(P.CurrentClassName() and (" · 只看 " .. P.CurrentClassName() .. " 的方案")) or ""))
 end
+	S.UpdateBuildActionButtons()
 end
 
 function S.StartBuildRename(row, real)

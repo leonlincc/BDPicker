@@ -7,7 +7,7 @@ BDPicker 读取游戏自己下发的 `AZSCARDS` 报文，按你自己设的优�
 
 > 非官方插件，与游戏开发方无关。使用风险自负。
 
-当前版本 **v2.16.60**。安装包见 [Releases](https://github.com/leonlincc/BDPicker/releases)。
+当前版本 **v2.16.83**。安装包见 [Releases](https://github.com/leonlincc/BDPicker/releases)。
 
 ## 功能
 
@@ -67,15 +67,22 @@ BDPicker 读取游戏自己下发的 `AZSCARDS` 报文，按你自己设的优�
 
 ### 排查用的选卡记录
 
-WoW 插件不能写本地文件，记录保存在 `SavedVariables` 的 `BDPickerDB.debugRuns` 中：
-**每局一个独立条目**（`run0001-<时间戳>` 等），相当于一个按局分开的调试文件。
-每局条目的开头记录角色、服务器、**当前职业**和本局使用的**构筑名及全部规则**（含 focus 与规则签名）。
-之后每手记录整手牌的名字、词条、稀有度、基础分/得分、命中规则及原因、最终选择依据，
-以及该手生效的规则快照与签名。改动规则后仍可用旧记录核对当时的选择。
+WoW 插件不能写本地文件，记录保存在独立存档 `SavedVariables` 的 `BDPickerDebugDB.debugRuns` 中
+（真实配置仍在 `BDPickerDB`，两者已彻底分开）：**每局一个独立条目**（`run0001-<时间戳>` 等），
+相当于一个按局分开的调试文件。
+
+每局条目包含：
+
+- 表头 `class`（职业）、角色/服务器、`version`（插件版本）、`bd`（本局构筑名、全部规则、focus、规则签名）。
+- `events` 时间线：开局 `run_start`（含版本与完整规则快照），局中规则生效时的 `rules` 事件（签名前后对比）。
+- `deals` 每手发牌快照：每次牌到达即记录全部牌面（名字、词条、稀有度、基础分/得分、命中规则及原因、护符优先级等）、资源上下文 `ctx`、决策依据与规则快照。被跳过、放逐、连续刷新的手也在其中。
+- `hands` 选卡记录：真正选中的那一手，字段口径与 `deals` 一致，额外带 `pickIdx` / `pickName` / `source`。
+- `actions` 动作时间线：刷新、跳过、放逐、**选卡**（含玩家手动点牌）按发生顺序记录，并附资源与关卡上下文。
 
 不限制手数；单局有 1GB 字节软上限（`maxBytes` / `bytes` / `truncated`），达到后停止写入。
-需要排查时，把 `WTF\\Account\\<账号>\\SavedVariables\\BDPickerDB.lua` 提供给助手即可。
-游戏内没有查看命令，此功能仅供导出后人工核对。
+用 `/bdp debug on` 开启、`/bdp debug off` 关闭（默认关闭），`/bdp debug clear` 清空。
+需要排查时，把 `WTF\\Account\\<账号>\\SavedVariables\\BDPickerDebugDB.lua` 提供给助手即可，
+无需发送含真实构筑的 `BDPickerDB.lua`。
 
 ## 语言
 
@@ -104,7 +111,7 @@ auto-pick, auto-reroll, auto-skip and auto-banish for you.
 
 > Unofficial fan-made addon. Not affiliated with the game's developer. Use at your own risk.
 
-Current version **v2.16.60**. Installer: [Releases](https://github.com/leonlincc/BDPicker/releases).
+Current version **v2.16.83**. Installer: [Releases](https://github.com/leonlincc/BDPicker/releases).
 
 ## Features
 
@@ -158,18 +165,62 @@ rerolls already spent. `Skip gold(N)` is gold earned by skipping, not gold spent
 
 ### Pick-debug records
 
-Add-ons cannot write local files in WoW, so records live in `SavedVariables` under
-`BDPickerDB.debugRuns`, with **one entry per run** (`run0001-<timestamp>`, ...) — effectively one
-debug file per run. Each entry starts with the character, realm, **class**, and the build name plus
-**all rules** (and focus) used for that run. Every hand then stores all card names, affixes, rarity,
-base/final score, matched rule and reason, the final pick rationale, plus the rule snapshot/signature
-in effect at the time.
+Add-ons cannot write local files in WoW, so records live in a dedicated save, `SavedVariables`
+`BDPickerDebugDB.debugRuns` (real config stays in `BDPickerDB`), with **one entry per run**
+(`run0001-<timestamp>`, ...) — effectively one debug file per run. Each entry contains:
+
+- Header: `class`, character/realm, addon `version`, and `bd` (build name, **all rules**, focus, rule signature).
+- `events` timeline: `run_start` (with version and full rule snapshot), plus `rules` events when rules are applied mid-run (before/after signatures).
+- `deals` per-deal snapshots: written the moment every hand arrives, with all cards (names, affixes, rarity, base/final score, matched rule and reason, amulet priority), resource `ctx`, decision rationale and rule snapshot. Skipped, banished and repeatedly rerolled hands are included.
+- `hands` pick records: the hand actually picked, same card fields as `deals`, plus `pickIdx` / `pickName` / `source`.
+- `actions` timeline: rerolls, skips, banishes and **picks** (including manual clicks) in order, with resource and level context.
 
 No hand limit. A soft 1GB byte cap per run (`maxBytes` / `bytes` / `truncated`) stops further writes.
-There is no in-game command; when debugging, provide
-`WTF\Account\<account>\SavedVariables\BDPickerDB.lua` to the assistant.
+Use `/bdp debug on` to enable and `/bdp debug off` to disable (off by default); `/bdp debug clear` wipes logs.
+When debugging, provide `WTF\Account\<account>\SavedVariables\BDPickerDebugDB.lua` to the assistant —
+no need to send `BDPickerDB.lua` with your real builds.
 
 ## 更新记录 / Changelog
+
+### v2.16.83（2026-12-06）
+
+- **每手发牌快照 `deals`**：每次牌到达即写一份完整快照（全部牌面/词条/分数/命中规则、资源上下文 `ctx`、决策与规则快照），不再只在选卡时记录。被跳过、放逐、连续刷新的手也能完整还原，整局可重放。
+- **规则变更事件 `events`**：每局开头写一条 `run_start`（含插件版本、职业、方案、完整规则快照）；局中规则生效时追加 `rules` 事件（签名前后对比）。可据此还原"哪一刻用的是哪套规则"。
+- **动作时间线补全**：选卡也写入 `actions`（此前只有刷新/跳过/放逐）；玩家在游戏界面手动点牌同样记为 `pick`；动作记录新增 `cardKind`、关卡/局内时间、`rc`/连刷/累计金币刷新等字段。
+- 调试日志写入统一走 1GB 软上限检查；`CollectDebugHand` 让 `deals` 与 `hands` 的牌面字段口径完全一致。
+
+### v2.16.83 (English)
+
+- **Per-deal snapshots `deals`**: a full snapshot is written the moment each hand arrives (all cards/affixes/scores/matched rules, resource `ctx`, decision and rule snapshot), no longer only on pick. Skipped, banished and repeatedly rerolled hands are fully recoverable; the whole run can be replayed.
+- **Rule-change events `events`**: each run starts with a `run_start` entry (addon version, class, build, full rule snapshot); applying rules mid-run appends a `rules` event (before/after signatures). You can tell exactly which rule set was active at any point.
+- **Fuller action timeline**: picks now go into `actions` (previously only reroll/skip/banish); manual clicks in the game UI are recorded as `pick` too; action entries add `cardKind`, level/in-run time, `rc`/reroll chain/total gold rerolls.
+- All debug writes share the 1GB soft cap; `CollectDebugHand` keeps `deals` and `hands` card fields identical.
+
+### v2.16.82（2026-12-06）
+
+- **调试日志独立存档**：debug 数据从 `BDPickerDB` 拆到独立的 `BDPickerDebugDB`（`## SavedVariables: BDPickerDB, BDPickerDebugDB`）。真实配置仍在 `BDPickerDB.lua`，排错日志单独在 `BDPickerDebugDB.lua`；出问题时只需发送后者，不会泄露构筑与规则。旧存档中的 debug 数据会自动迁移过去。
+- **补齐每手选择记录**：每手记录新增 `ctx`（本手剩余免费刷新 `rr`、放逐 `bn`、刷新上限、金币、刷新费用 `rc`、跳过奖励 `sk`、累计跳过金币、金币刷新数、连刷数、最后动作），以及关卡/时间等上下文。
+- **动作时间线**：刷新、跳过、放逐、选卡全部记入 `actions`；跳过的手没有选卡也会在下一手牌到达时补记，避免漏掉操作。
+- `/bdp debug on` 开启时明确提示日志写入 `BDPickerDebugDB`。
+
+### v2.16.82 (English)
+
+- **Debug log in a separate save**: debug data moved from `BDPickerDB` to a dedicated `BDPickerDebugDB` (`## SavedVariables: BDPickerDB, BDPickerDebugDB`). Real config stays in `BDPickerDB.lua`; troubleshooting logs live in `BDPickerDebugDB.lua`, so you can send only the latter without exposing builds/rules. Old debug data is migrated automatically.
+- **Fuller per-hand records**: each hand now stores `ctx` (remaining free rerolls `rr`, banishes `bn`, reroll cap, gold, reroll cost `rc`, skip reward `sk`, total skip gold, gold rerolls, reroll chain, last action) plus level/time context.
+- **Action timeline**: rerolls, skips, banishes and picks are all recorded in `actions`; skipped hands (no pick) are flushed when the next hand arrives, so no action is lost.
+- `/bdp debug on` now confirms logs go to `BDPickerDebugDB`.
+
+### v2.16.61–v2.16.81（2026-12-06，豆包）
+
+- 新增 `/bdp debug on|off|clear`：默认关闭，开启后逐手记录整手牌（卡名、词条、稀有度、分数、命中规则与规则快照），每局一个独立记录表，开头含职业、角色/服务器与本局使用的构筑（全部规则）。
+- 新增排错日志 `dbgLog`（最近 500 条），记录刷新/跳过/金币流水等运行时细节。
+- 通过按键与托盘按钮挂钩，修正手动刷新/跳过金币的计数捕获。
+
+### v2.16.61–v2.16.81 (English, by Doubao)
+
+- Added `/bdp debug on|off|clear` (off by default). When enabled, every hand is recorded with all cards (name, affixes, rarity, score, matched rule and rule snapshot), one table per run, headed by class, character/realm and the build in use (all rules).
+- Added `dbgLog` (last 500 entries) for reroll/skip/gold-flow runtime details.
+- Hooked keys and tray buttons to fix manual reroll/skip gold counting.
 
 ### v2.16.60（2026-12-05）
 

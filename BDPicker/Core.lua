@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.60"
+P.VERSION = "2.16.83"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -88,7 +88,6 @@ local DEFAULTS = {
 	panelFont = 11,
 	legendBase = {},
 	pickCount = {},
-	debugRuns = {},
 	autoPickRetry = 2,
 	caps = {},
 	acc = {},
@@ -126,8 +125,45 @@ pools = {},
 	end)(),
 }
 
+-- 调试数据单独存到 BDPickerDebugDB，和真实配置 BDPickerDB 彻底分开：
+-- 用户出问题时只需发 BDPickerDebugDB.lua，不会泄露构筑/规则等真实配置。
+local DEBUG_DEFAULTS = {
+	debug = false,
+	debugRuns = {},
+	debugSeq = 0,
+	dbgLog = {},
+}
+
+function P.EnsureDebugDB()
+	if type(BDPickerDebugDB) ~= "table" then BDPickerDebugDB = {} end
+	local d = BDPickerDebugDB
+	for k, v in pairs(DEBUG_DEFAULTS) do
+		if type(v) == "table" then
+			if type(d[k]) ~= "table" then d[k] = {} end
+		elseif d[k] == nil then
+			d[k] = v
+		end
+	end
+	-- 迁移：豆包旧版把 debug 数据写在 BDPickerDB 里，搬到独立存档后清掉
+	local db = BDPickerDB
+	if type(db) == "table" then
+		for _, k in ipairs({ "debugRuns", "debugSeq", "dbgLog" }) do
+			if d[k] == nil or (type(d[k]) == "table" and next(d[k]) == nil) then
+				if db[k] ~= nil then d[k] = db[k] end
+			end
+			db[k] = nil
+		end
+		if db.debug ~= nil then
+			if d.debug == false then d.debug = db.debug and true or false end
+			db.debug = nil
+		end
+	end
+	return d
+end
+
 function P.EnsureDB()
 	if type(BDPickerDB) ~= "table" then BDPickerDB = {} end
+	P.EnsureDebugDB()
 	local db = BDPickerDB
 	for k, v in pairs(DEFAULTS) do
 		if type(v) == "table" then
@@ -2754,12 +2790,17 @@ end
 function P.ApplyRulesNow(quiet)
 	local db = BDPickerDB
 	if type(db) ~= "table" or type(db.rules) ~= "table" then return false end
+	local prevSig = tostring(RSN.sig or "")
 	RSN.ref = db.rules
 	RSN.snap = CopyRules(db.rules)
 	RSN.sig = P.RulesSignature(RSN.snap)
 	RSN.dirty = false
 	RSN.note = nil
 	RSN.btnHidden = nil
+	if P.NoteDebugEvent and tostring(RSN.sig) ~= prevSig then
+		pcall(P.NoteDebugEvent, "rules", string.format("规则生效：签名 %s → %s（%d 条）",
+			prevSig ~= "" and prevSig or "无", tostring(RSN.sig), #RSN.snap))
+	end
 	if not quiet then
 		P.Print("当前BD已经更新")
 	end
@@ -2806,6 +2847,18 @@ function P.Log(fmt, ...)
 	local t = GetTime and GetTime() or 0
 	table.insert(P.log, string.format("%6.2fs  %s", t, msg))
 	while #P.log > 30 do table.remove(P.log, 1) end
+end
+
+-- 排错日志：debug on 时才写，落盘到独立存档 BDPickerDebugDB（最近 500 条）。
+function P.Dbg(fmt, ...)
+	local msg
+	if select("#", ...) > 0 then msg = string.format(fmt, ...) else msg = tostring(fmt) end
+	local db = BDPickerDebugDB
+	if type(db) ~= "table" or db.debug ~= true then return end
+	if type(db.dbgLog) ~= "table" then db.dbgLog = {} end
+	local t = (GetTime and GetTime()) or 0
+	db.dbgLog[#db.dbgLog + 1] = string.format("%7.2fs  %s", t, msg)
+	while #db.dbgLog > 500 do table.remove(db.dbgLog, 1) end
 end
 
 local function LStr(en)
@@ -5312,10 +5365,34 @@ end
 
 -- sk 是「跳过本手可获得的金币」（客户端文案 Skip +N gold）。
 -- 自动跳过时记下当时的 sk，下一手牌到达后入账；手动跳过仍按金币增量等于 sk 识别。
+function P.CreditSkip(reward, tag, force)
+	local r = tonumber(reward)
+	if not r or r <= 0 then
+		P.Dbg("跳过未入账：奖励值为 %s（sk/界面/记忆都没拿到）", tostring(reward))
+		return false
+	end
+	local hand = tonumber(state.hand) or 0
+	local last = tonumber(state.skipCreditHand)
+	if not force and last and hand <= last then
+		P.Dbg("跳过未入账：手号未前进（hand=%d 上次=%d）", hand, last)
+		return false
+	end
+	state.skipCreditHand = hand
+	state.skipAutoCreditedHand = hand
+	state.skipGold = (tonumber(state.skipGold) or 0) + r
+	state.skipGoldKeep = nil
+	P.Log("跳过奖励 +%d 金币（%s，本局累计 %d）", r, tostring(tag or "跳过"), state.skipGold)
+	P.Dbg("跳过入账 +%d（%s）hand=%d 本局累计=%d", r, tostring(tag or "跳过"), hand, state.skipGold)
+	if P.NoteDebugAction then pcall(P.NoteDebugAction, "skip", string.format("%s 奖励金币 +%d", tostring(tag or "跳过"), r)) end
+	if P.UpdateStats then pcall(P.UpdateStats) end
+	return true
+end
+
 function P.TallySkipGold(goldNow, reward, pending)
 	local r = tonumber(reward)
 	if not r or r <= 0 then return false end
 	if state.skipCreditHand == state.hand then return false end
+	if tonumber(state.skipAutoCreditedHand) == ((tonumber(state.hand) or 0) - 1) then return false end
 	local g, prev = tonumber(goldNow), tonumber(state.prevGold)
 	local ok
 	if pending then
@@ -5335,11 +5412,20 @@ end
 
 function P.UpdateStatSnapshot()
 	local rr = tonumber(state.rr)
-	if rr == nil then return end
+	if rr == nil then
+		local bn0 = tonumber(state.bn)
+		if bn0 ~= nil then
+			local tb0 = math.max(tonumber(BDPickerDB.maxBn) or 0, bn0)
+			local ub0 = tb0 - bn0
+			if ub0 < 0 then ub0 = 0 end
+			state.statBUsed, state.statBTotal = ub0, tb0
+		end
+		return
+	end
 	local bn = tonumber(state.bn)
 	local learned = tonumber(BDPickerDB.maxRr) or 1
 	if learned < 1 then learned = 1 end
-	local handR = tonumber(state.handRR)
+	local handR = tonumber(state.runRRBase) or tonumber(state.handRR)
 	if handR == nil then handR = rr end
 	if handR < 0 then handR = 0 end
 	local goldR = tonumber(state.goldRerolls) or 0
@@ -5348,20 +5434,27 @@ function P.UpdateStatSnapshot()
 	if usedFree < 0 then usedFree = 0 end
 	if usedFree > handR then usedFree = handR end
 	local usedR = usedFree + goldR
-	-- 免费刷新是本手初始上限，金币刷新是额外机会；分子分母必须同口径
-	local totalR = handR + goldR
+	local totalR = handR
 	if totalR <= 0 then totalR = learned end
-	if usedR > totalR then usedR = totalR end
 	local totalB = math.max(tonumber(BDPickerDB.maxBn) or 0, bn or 0)
-	local usedB = totalB - (bn or 0)
+	local usedB
+	if bn ~= nil then
+		usedB = totalB - bn
+	else
+		usedB = tonumber(state.statBUsed) or 0
+	end
 	if usedB < 0 then usedB = 0 end
 	state.statRUsed, state.statRTotal = usedR, totalR
 	state.statBUsed, state.statBTotal = usedB, totalB
 end
 
 function P.ResetStatSnapshot()
+	state.skipArmed, state.skipArmedAt = nil, nil
+	state.rerollArmed, state.rerollArmedAt = nil, nil
+	state.rerollBase, state.rerollPrice, state.rerollAt = nil, nil, nil
+	state.mailGold = nil
 	state.statRUsed = 0
-	state.statRTotal = tonumber(BDPickerDB.maxRr) or 1
+	state.statRTotal = tonumber(state.runRRBase) or tonumber(BDPickerDB.maxRr) or 1
 	state.statBUsed = 0
 	state.statBTotal = tonumber(BDPickerDB.maxBn) or 0
 end
@@ -5373,13 +5466,12 @@ function P.UpdateStats()
 	local usedB, totalB = tonumber(state.statBUsed), tonumber(state.statBTotal)
 	if usedR == nil or usedB == nil then
 		local rr = tonumber(state.rr) or 0
-		local handR = tonumber(state.handRR) or rr
+		local handR = tonumber(state.runRRBase) or tonumber(state.handRR) or rr
 		local goldR = tonumber(state.goldRerolls) or 0
 		if goldR < 0 then goldR = 0 end
-		totalR = totalR or (handR + goldR)
+		totalR = totalR or handR
 		if not totalR or totalR <= 0 then totalR = tonumber(BDPickerDB.maxRr) or 1 end
 		usedR = math.max(0, math.min(handR - rr, handR)) + goldR
-		if usedR > totalR then usedR = totalR end
 		local bn = tonumber(state.bn) or 0
 		totalB = totalB or math.max(tonumber(BDPickerDB.maxBn) or 0, bn)
 		usedB = totalB - bn
@@ -5601,6 +5693,8 @@ end
 P.BestIndex = BestIndex
 
 local function OnCards(msg)
+	-- 上一手若被跳过/放逐（没有选卡），动作还缓存在 handActions，先补记到当前局时间线。
+	if P.DebugOn() and P.FlushPendingDebugActions then pcall(P.FlushPendingDebugActions) end
 	state.hand = state.hand + 1
 	state.waiting = nil
 	local f = (AZS_Fields and AZS_Fields(msg)) or {}
@@ -5614,7 +5708,15 @@ local function OnCards(msg)
 	state.kindRaw = f.kind
 
 	local prevSkipReward = state.skipReward
-	state.skipReward = tonumber(f.sk) or 0
+	state.skipReward = tonumber(f.sk) or tonumber(AZS_CARDS and AZS_CARDS.sk) or 0
+	if state.skipReward <= 0 then state.skipReward = P.SkipGoldFromUI() or 0 end
+	if state.skipReward <= 0 and type(BDPickerDB) == "table" then
+		state.skipReward = tonumber(BDPickerDB.skipGoldUnit) or 0
+	end
+	if state.skipReward > 0 then
+		state.skipRewardLast = state.skipReward
+		if type(BDPickerDB) == "table" then BDPickerDB.skipGoldUnit = state.skipReward end
+	end
 	state.gold = tonumber(f.gold)
 	if state.lastAction ~= "reroll" then state.rerollChain = 0 end
 	state.cards = {}
@@ -5623,33 +5725,50 @@ local function OnCards(msg)
 		local rr = tonumber(f.rr) or 0
 		local bn = tonumber(f.bn) or 0
 		local runGold = (AZS_RUN and tonumber(AZS_RUN.gold)) or nil
+		if P.ConfirmReroll then pcall(P.ConfirmReroll, tonumber(f.gold) or runGold) end
+		if state.skipGoldKeep then
+			state.skipGold = 0
+			state.skipGoldKeep = nil
+			state.skipPending = nil
+			state.skipCreditHand = nil
+			state.skipAutoCreditedHand = nil
+			state.skipAwaitGold = nil
+			state.skipArmed, state.skipArmedAt = nil, nil
+			state.rerollArmed, state.rerollArmedAt = nil, nil
+			state.mailGold = nil
+		end
 		local skipPending = (state.skipPending == true)
 		P.TallySkipGold(runGold, prevSkipReward, skipPending)
 		state.skipPending = nil
 		local prevRR, prevBn, prevGold = state.prevRR, state.prevBn, state.prevGold
+		local acted = (state.handChanged == true)
+		state.handChanged = nil
 		local sameHand, newHand = false, (prevRR == nil)
 		if prevRR ~= nil then
 			if rr < prevRR then
 				sameHand = true
-			elseif runGold ~= nil and prevGold ~= nil and runGold < prevGold and rr == prevRR then
-				sameHand = true
-				state.goldRerolls = (tonumber(state.goldRerolls) or 0) + 1
-			elseif rr == prevRR and bn < (tonumber(prevBn) or 0) then
-				sameHand = true
-			elseif rr == 0 and prevRR == 0 then
-				sameHand = true
-			else
+			elseif rr > prevRR then
 				newHand = true
+			elseif acted then
+				newHand = true
+			else
+				sameHand = true
 			end
 		end
+		-- 金币刷新的计数全部由按键/按钮上的动作挂钩负责（见 P.ArmAction），这里不再用金币差额补记
 		state.bn, state.rr = bn, rr
+		-- 分母 = 本局第一次看到的「重新抽取 N」，天赋加成已经体现在这个数字里，
+		-- 所以整局锁死不再改：第一次 6 就是 6，第一次 5 就是 5。
+		if state.runRRBase == nil then state.runRRBase = rr end
+		state.handRR = state.runRRBase
 		if newHand then
-			state.goldRerolls = 0
-			state.handRR = rr
-		elseif rr > (tonumber(state.handRR) or 0) then
-			state.handRR = rr
+			state.goldPaidPending = nil
 		end
 		state.prevRR, state.prevBn, state.prevGold = rr, bn, runGold
+		state.goldSeen = runGold
+		P.Dbg("报文 hand=%d rr=%s bn=%s gold=%s rc=%s sk=%s %s", tonumber(state.hand) or -1,
+			tostring(rr), tostring(bn), tostring(runGold), tostring(f.rc), tostring(state.skipReward),
+			newHand and "新手" or "同手")
 		state.skipRewardPrev = state.skipReward
 		if rr > (tonumber(BDPickerDB.maxRr) or 1) then BDPickerDB.maxRr = rr end
 		if bn > (tonumber(BDPickerDB.maxBn) or 0) then BDPickerDB.maxBn = bn end
@@ -5749,6 +5868,8 @@ local function OnCards(msg)
 	P.RefreshPanel()
 	P.Plan()
 	if P.UpdateOverlay then pcall(P.UpdateOverlay) end
+	-- 每手牌一到达就写一份完整快照（含被跳过/放逐/刷新的手），保证能整局重放。
+	if P.DebugOn() and P.RecordDebugDeal then pcall(P.RecordDebugDeal, "deal") end
 end
 
 function P.Rescore()
@@ -5776,6 +5897,155 @@ local function TrayUsable(name)
 	return true, nil
 end
 P.TrayUsable = TrayUsable
+
+function P.SkipReady()
+	local f = AZS_CARDS or {}
+	if f.kind ~= "spell" and f.kind ~= "jewel" then return false end
+	local usable = TrayUsable("AZSCardsSkip")
+	return usable and true or false
+end
+
+function P.RerollReady()
+	local usable = TrayUsable("AZSCardsReroll")
+	if not usable then return false end
+	if type(Busy) == "function" and Busy() then return false end
+	return true
+end
+
+-- 玩家自己按 X 跳过时，插件必须也能记一笔
+function P.OnSkipFired(why)
+	local f = AZS_CARDS or {}
+	if f.kind ~= "spell" and f.kind ~= "jewel" then return end
+	local now = GetTime()
+	if state.skipFireAt and now - state.skipFireAt < 1.0 then return end
+	state.skipFireAt = now
+	local sk = tonumber(state.skipReward)
+	if not sk or sk <= 0 then sk = tonumber(state.skipRewardLast) end
+	if not sk or sk <= 0 then sk = tonumber(BDPickerDB.skipGoldUnit) end
+	P.Dbg("检测到跳过（%s）sk=%s 累计=%s", tostring(why), tostring(sk), tostring(state.skipGold))
+	state.skipAwaitGold = (AZS_RUN and tonumber(AZS_RUN.gold)) or true
+	if sk and sk > 0 then
+		if P.CreditSkip(sk, "跳过·" .. tostring(why), true) then
+			state.skipAwaitGold = nil
+			P.Print(string.format("|cffff3333跳过记入金币|r +%d（本局累计 %d）", sk, state.skipGold))
+		end
+	end
+end
+
+-- 手动动作记账：游戏的 Skip / Reroll 是 Cards.lua 里的局部函数，全局拿不到，
+-- 所以在按键与托盘按钮上挂钩，捕获到动作就直接记一次，不再等报文、不再猜金币差。
+-- （开箱子得的金币是 20、40…逐次递增，靠金币变化判断会误判，所以只看事件本身。）
+function P.ArmAction(kind)
+	local now = GetTime()
+	local sk = tonumber(state.skipReward) or tonumber(AZS_CARDS and AZS_CARDS.sk) or 0
+
+	if kind == "skip" then
+		local kindCard = AZS_CARDS and AZS_CARDS.kind
+		if kindCard ~= "spell" and kindCard ~= "jewel" then return end
+		if state.skipFiredAt and now - state.skipFiredAt < 0.6 then return end
+		state.skipFiredAt = now
+		if sk <= 0 then
+			P.Dbg("捕获跳过，但没有奖励值，不记")
+			return
+		end
+		P.Dbg("捕获跳过 sk=%s 本局累计=%s", tostring(sk), tostring(state.skipGold))
+		if P.CreditSkip(sk, "手动跳过", true) then
+			P.Print(string.format("|cffff3333跳过记入金币|r +%d（本局累计 %d）", sk, state.skipGold))
+		end
+
+	elseif kind == "reroll" then
+		if state.rerollFiredAt and now - state.rerollFiredAt < 0.6 then return end
+		state.rerollFiredAt = now
+		local f = AZS_CARDS or {}
+		local rr = tonumber(state.rr)
+		if rr == nil then rr = tonumber(f.rr) or 0 end
+		-- 还有免费次数时，次数由 rr 的减少自然体现，不额外记
+		if rr > 0 then
+			P.Dbg("捕获刷新（免费）rr=%s，不额外计数", tostring(rr))
+			return
+		end
+		-- 按下去的这一刻，报文里的 rc 就是「这一次」要付的价（刷完才变成下一次的 300/900）
+		local price = tonumber(f.rc) or tonumber(state.rerollCost) or 0
+		local gold = (AZS_RUN and tonumber(AZS_RUN.gold)) or tonumber(state.gold) or 0
+		if price > 0 and gold < price then
+			P.Dbg("捕获刷新但金币不够这一次（%s < %s），不记", tostring(gold), tostring(price))
+			return
+		end
+		state.rerollBase = gold
+		state.rerollPrice = price
+		state.rerollAt = now
+		P.Dbg("待确认刷新：本次价=%s 金币=%s", tostring(price), tostring(gold))
+	else
+		return
+	end
+end
+
+-- 刷新扣款核对：按下去时的金币 - 现在的金币 ≥ 本次刷新价（容掉掉落收入，按 80% 算），才记一次
+function P.ConfirmReroll(newGold)
+	local base = tonumber(state.rerollBase)
+	local price = tonumber(state.rerollPrice)
+	if base == nil or price == nil then return end
+	local now = GetTime()
+	if now - (tonumber(state.rerollAt) or 0) > 30 then
+		state.rerollBase, state.rerollPrice, state.rerollAt = nil, nil, nil
+		P.Dbg("待确认刷新超时作废")
+		return
+	end
+	newGold = tonumber(newGold)
+	if newGold == nil then return end
+	local drop = base - newGold
+	local need = (price > 0) and math.floor(price * 0.8) or 1
+	if drop < need then
+		P.Dbg("刷新核对：金币 %s→%s 只掉了 %d（需要 %d）", tostring(base), tostring(newGold), drop, need)
+		return
+	end
+	state.rerollBase, state.rerollPrice, state.rerollAt = nil, nil, nil
+	state.goldRerolls = (tonumber(state.goldRerolls) or 0) + 1
+	P.Log("金币刷新 +1（扣 %d，本局累计 %d）", drop, state.goldRerolls)
+	P.Dbg("确认金币刷新：金币 %s→%s 掉了 %d，价 %d，累计=%d", tostring(base), tostring(newGold),
+		drop, price, state.goldRerolls)
+	P.Print(string.format("|cffff3333金币刷新计数|r +1（本局第 %d 次）", state.goldRerolls))
+	if P.UpdateStatSnapshot then pcall(P.UpdateStatSnapshot) end
+	if P.UpdateStats then pcall(P.UpdateStats) end
+end
+
+-- 玩家自己按 R 刷新时，免费次数已为 0 就说明这次花的是金币
+function P.OnRerollFired(why)
+	local now = GetTime()
+	if state.rerollFireAt and now - state.rerollFireAt < 0.8 then return end
+	state.rerollFireAt = now
+	local f = AZS_CARDS or {}
+	local rr = tonumber(state.rr)
+	if rr == nil then rr = tonumber(f.rr) or 0 end
+	P.Dbg("检测到刷新（%s）rr=%s rc=%s gold=%s 累计=%s", tostring(why), tostring(rr),
+		tostring(f.rc), tostring(AZS_RUN and AZS_RUN.gold), tostring(state.goldRerolls))
+	if rr > 0 then return end
+	state.goldRerolls = (tonumber(state.goldRerolls) or 0) + 1
+	state.goldPaidPending = true
+	state.lastAction = "reroll"
+	state.handChanged = true
+	P.Log("金币刷新 +1（%s，本手累计 %d）", tostring(why), state.goldRerolls)
+	P.Dbg("金币刷新 +1（%s）累计=%d", tostring(why), state.goldRerolls)
+	if P.NoteDebugAction then pcall(P.NoteDebugAction, "reroll", string.format("%s 金币刷新（rr=%s rc=%s）", tostring(why), tostring(rr), tostring(f.rc))) end
+	P.Print(string.format("|cffff3333金币刷新计数|r +1（本手第 %d 次）", state.goldRerolls))
+	if P.UpdateStatSnapshot then pcall(P.UpdateStatSnapshot) end
+	if P.UpdateStats then pcall(P.UpdateStats) end
+end
+
+-- 金币刷新可能不重发卡片报文，所以直接盯金币：免费次数已为 0、金币下降正好是刷新价，就记一次。
+function P.NoteGoldTick()
+	local g = AZS_RUN and tonumber(AZS_RUN.gold)
+	if g == nil then return end
+	local prev = tonumber(state.goldSeen)
+	state.goldSeen = g
+	if prev ~= nil and g ~= prev and P.Dbg then
+		if g < prev or state.rerollBase then
+			P.Dbg("金币流水 %d→%d（%+d）", prev, g, g - prev)
+		end
+	end
+	-- 刷新的扣款核对要跟着实时金币走，不能等卡片报文（报文里的 gold 晚一步）
+	if P.ConfirmReroll then pcall(P.ConfirmReroll, g) end
+end
 
 function P.CanReroll()
 	local f = AZS_CARDS or {}
@@ -5876,21 +6146,28 @@ function P.NoteRunTick()
 		BDPickerDB.bdWarnedItem = nil
 		state.banished = {}
 		state.lastRuleMarks = {}
-		state.skipGold = 0
+		state.skipGoldKeep = true
 		state.banishUsed = 0
 		state.rrTotal = 0
 		state.handRR = nil
+		state.runRRBase = nil
+		state.handChanged = nil
 		state.rr = nil
 		state.bn = nil
 		state.goldRerolls = 0
+		state.goldPaidPending = nil
+		state.goldSeen = nil
 		state.prevRR, state.prevBn, state.prevGold = nil, nil, nil
 		state.skipRewardPrev = nil
 		state.skipPending = nil
 		state.skipCreditHand = nil
+		state.skipAwaitGold = nil
+		state.skipFireAt = nil
+		state.rerollFireAt = nil
 		P.ResetStatSnapshot()
 		if P.ApplyRulesNow then pcall(P.ApplyRulesNow, true) end
 		state.debugRunId = nil
-		if P.NewDebugRun then pcall(P.NewDebugRun) end
+		if P.DebugOn() and P.NewDebugRun then pcall(P.NewDebugRun) end
 		state.learned = {}
 		state.knownRank = {}
 		state.itemPicks = {}
@@ -6211,6 +6488,7 @@ function P.Plan(dry)
 			return plan
 		end
 		state.lastAction = "pick"
+		state.handChanged = true
 		return Queue("pick", pickIdx)
 	end
 	P.Log("PLAN kind=%s(pick=%s) good=%s best=%s/%d pick=%s 该类规则=%d autoPick=%s banish=%s", tostring(state.kind),
@@ -6219,6 +6497,7 @@ function P.Plan(dry)
 
 	if autoPick and good and not dry then
 		state.lastAction = "pick"
+		state.handChanged = true
 		return Queue("pick", pickIdx)
 	end
 	if good then return plan end
@@ -6238,6 +6517,7 @@ function P.Plan(dry)
 	end
 	if db.autoSkip and not dry and okSkip then
 		state.lastAction = "skip"
+		state.handChanged = true
 		return Queue("skip")
 	end
 
@@ -6328,60 +6608,199 @@ local function EstimateBytes(v, depth)
 	return n
 end
 
+-- 跳过奖励的兜底来源：直接读游戏界面上的「跳过 +10金币 / Skip +10 gold」。
+-- 报文里的 sk 偶尔取不到（不同手牌、不同客户端语言），界面文案一直在。
+function P.SkipGoldFromUI()
+	local function fromText(t)
+		if type(t) ~= "string" then return 0 end
+		if not (string.find(t, "跳过", 1, true) or string.find(t, "跳過", 1, true)
+			or string.find(t, "Skip", 1, true)) then
+			return 0
+		end
+		return tonumber(string.match(t, "%+(%d+)")) or 0
+	end
+	local function scan(frame)
+		if not frame then return 0 end
+		local ok, v = pcall(function()
+			if frame.GetText then
+				local n = fromText(frame:GetText())
+				if n > 0 then return n end
+			end
+			if frame.GetRegions then
+				for _, r in ipairs({ frame:GetRegions() }) do
+					if r and r.GetText then
+						local n = fromText(r:GetText())
+						if n > 0 then return n end
+					end
+				end
+			end
+			return 0
+		end)
+		if ok and tonumber(v) and tonumber(v) > 0 then return tonumber(v) end
+		return 0
+	end
+	local b = _G["AZSCardsSkip"]
+	local n = scan(b)
+	if n > 0 then return n end
+	if b and b.GetParent then
+		local okP, p = pcall(function() return b:GetParent() end)
+		if okP then
+			n = scan(p)
+			if n > 0 then return n end
+		end
+	end
+	return 0
+end
+
+-- 手牌记录默认关闭：只有 /bdp debug on 打开后才写，避免存档无限膨胀。
+function P.DebugOn()
+	return (type(BDPickerDebugDB) == "table") and (BDPickerDebugDB.debug == true)
+end
+
+function P.DebugCount()
+	local db = BDPickerDebugDB
+	local runs = (type(db) == "table" and type(db.debugRuns) == "table") and db.debugRuns or {}
+	local n, bytes = 0, 0
+	for _, r in pairs(runs) do
+		n = n + 1
+		if type(r) == "table" then bytes = bytes + (tonumber(r.bytes) or 0) end
+	end
+	return n, bytes
+end
+
+function P.DebugClear()
+	local n = P.DebugCount()
+	local db = BDPickerDebugDB
+	if type(db) == "table" then
+		db.debugRuns = {}
+		db.debugSeq = 0
+		db.dbgLog = {}
+	end
+	state.debugRunId = nil
+	state.recordedHand = nil
+	state.dealRecordedHand = nil
+	state.handActions = nil
+	return n
+end
+
 -- WoW 插件不能写本地文件：每局一个独立记录表，等效于「一个调试文件」。
 -- 开头写职业、角色/服务器和本局使用的构筑（含全部规则）。
 function P.NewDebugRun()
-	local db = BDPickerDB
+	local db = BDPickerDebugDB
 	if type(db) ~= "table" then return nil end
 	if type(db.debugRuns) ~= "table" then db.debugRuns = {} end
 	db.debugSeq = (tonumber(db.debugSeq) or 0) + 1
 	local stamp = (type(time) == "function") and time() or 0
 	local id = string.format("run%04d-%s", db.debugSeq, tostring(stamp))
 	local className, classToken = UnitClass("player")
-	local build = db.builds and db.builds[db.buildIdx or 1] or {}
+	local cfg = BDPickerDB
+	local build = (type(cfg) == "table" and cfg.builds and cfg.builds[cfg.buildIdx or 1]) or {}
 	local run = {
 		id = id,
 		at = stamp ~= 0 and stamp or nil,
 		player = UnitName("player"),
 		realm = GetRealmName and GetRealmName() or nil,
 		class = { name = className, token = classToken },
+		version = P.VERSION,
 		bd = {
 			name = build.name or "",
-			index = tonumber(db.buildIdx) or 1,
-			rules = CopyRules(db.rules or {}),
-			rulesSig = P.RulesSignature(db.rules or {}),
-			focus = CopySimple(db.focus or {}),
+			index = tonumber(cfg and cfg.buildIdx) or 1,
+			rules = CopyRules((cfg and cfg.rules) or {}),
+			rulesSig = P.RulesSignature((cfg and cfg.rules) or {}),
+			focus = CopySimple((cfg and cfg.focus) or {}),
 		},
 		maxBytes = DEBUG_MAX_BYTES,
 		bytes = 0,
 		hands = {},
+		deals = {},
+		events = {},
+		actions = {},
 		truncated = false,
 	}
 	db.debugRuns[id] = run
 	state.debugRunId = id
 	-- 手号每局从 1 重新开始，必须一起重置，否则会出现整局 hands 为空。
 	state.recordedHand = nil
+	state.dealRecordedHand = nil
+	state.handActions = nil
+	-- 首条事件写清本局开始时间与完整规则快照，作为整局时间线的锚点。
+	run.events[#run.events + 1] = {
+		at = stamp ~= 0 and stamp or nil,
+		hand = 0,
+		kind = "run_start",
+		detail = string.format("版本 %s · 职业 %s · 方案 %s · 规则 %d 条",
+			P.VERSION, tostring(classToken), tostring(build.name), #((cfg and cfg.rules) or {})),
+		version = P.VERSION,
+		rulesSig = run.bd.rulesSig,
+		activeSig = tostring(RSN.sig or ""),
+		rules = (function()
+			local out = {}
+			for j, r in ipairs(P.ActiveRules() or {}) do
+				local line = RuleDesc(r, j)
+				if line ~= "" then out[#out + 1] = line end
+			end
+			return out
+		end)(),
+		ruleSnap = CopyRules(P.ActiveRules() or {}),
+	}
 	P.Log("调试记录新建一局：%s（职业 %s / 方案 %s / 规则 %d 条）", id,
-		tostring(classToken), tostring(build.name), #(db.rules or {}))
+		tostring(classToken), tostring(build.name), #((cfg and cfg.rules) or {}))
 	return run
 end
 
--- 每手牌真正被选中时写一条记录到当前局；不限手数，只按 1GB 字节软上限停止写入。
-function P.RecordDebugHand(i, source)
-	local db = BDPickerDB
-	if type(db) ~= "table" then return end
-	if state.recordedHand == state.hand then return end
-	local idx = tonumber(i) or 0
-	local card = state.cards[idx]
-	if not card then return end
-	state.recordedHand = state.hand
+-- 记录一手牌里发生的动作（刷新/跳过/放逐/选卡），保证「每手选择」可完整复现。
+-- 动作先缓存在 state.handActions，写手牌记录时一并落盘；跳过的手没有选卡也会补记。
+function P.NoteDebugAction(kind, detail)
+	if not P.DebugOn() then return end
+	state.handActions = state.handActions or {}
+	state.handActions[#state.handActions + 1] = {
+		at = (type(time) == "function") and time() or nil,
+		kind = tostring(kind or "?"),
+		hand = tonumber(state.hand) or 0,
+		cardKind = state.kind or nil,
+		detail = tostring(detail or ""),
+		rr = tonumber(state.rr), bn = tonumber(state.bn),
+		runRRBase = tonumber(state.runRRBase), handRR = tonumber(state.handRR),
+		gold = tonumber(AZS_RUN and AZS_RUN.gold) or tonumber(state.gold),
+		rc = tonumber(AZS_CARDS and AZS_CARDS.rc),
+		sk = tonumber(state.skipReward),
+		skipGold = tonumber(state.skipGold),
+		goldRerolls = tonumber(state.goldRerolls),
+		rerollChain = tonumber(state.rerollChain),
+		level = (type(AZS_RUN) == "table" and tonumber(AZS_RUN.level)) or nil,
+		timeInRun = (type(AZS_RUN) == "table" and (tonumber(AZS_RUN.time) or tonumber(AZS_RUN.t))) or nil,
+	}
+end
+P.NoteDebugAction = P.NoteDebugAction
 
-	local run = (type(db.debugRuns) == "table" and state.debugRunId)
-		and db.debugRuns[state.debugRunId] or nil
-	if not run then run = P.NewDebugRun() end
-	if not run or run.truncated then return end
+-- 把一手牌里发生的动作补记到当前局的 actions 时间线（不受手牌去重影响）。
+local function FlushDebugActions(run)
+	if not run or type(state.handActions) ~= "table" or #state.handActions == 0 then return end
+	if type(run.actions) ~= "table" then run.actions = {} end
+	for _, a in ipairs(state.handActions) do
+		local bytes = EstimateBytes(a, 0)
+		if (tonumber(run.bytes) or 0) + bytes > DEBUG_MAX_BYTES then
+			run.truncated = true
+			run.truncatedAt = (type(time) == "function") and time() or nil
+			run.truncatedBytes = tonumber(run.bytes) or 0
+			break
+		end
+		run.bytes = (tonumber(run.bytes) or 0) + bytes
+		run.actions[#run.actions + 1] = a
+	end
+	state.handActions = {}
+end
 
-	local plan = state.plan
+function P.FlushPendingDebugActions()
+	local db = BDPickerDebugDB
+	if type(db) ~= "table" or not state.debugRunId then return end
+	local run = (type(db.debugRuns) == "table") and db.debugRuns[state.debugRunId] or nil
+	FlushDebugActions(run)
+end
+
+-- 采集当前手牌的完整快照（牌面/规则/资源/决策），选卡记录与发牌快照共用，
+-- 保证两处字段口径完全一致，排查时不会因快照不同而误判。
+local function CollectDebugHand()
 	local active = P.ActiveRules() or {}
 	local ruleList = {}
 	for j, r in ipairs(active) do
@@ -6389,7 +6808,7 @@ function P.RecordDebugHand(i, source)
 		if line ~= "" then ruleList[#ruleList + 1] = line end
 	end
 	local cards = {}
-	for j, c in ipairs(state.cards) do
+	for j, c in ipairs(state.cards or {}) do
 		local okP, prio = pcall(P.AmuletPriority, c._cname or c._name)
 		cards[j] = {
 			idx = j,
@@ -6414,13 +6833,11 @@ function P.RecordDebugHand(i, source)
 	end
 	local okW, wornName = false, nil
 	if state.kind == "jewel" and P.WornAmulet then okW, wornName = pcall(P.WornAmulet) end
-	local rec = {
-		at = (type(time) == "function") and time() or nil,
+	local cfg = BDPickerDB
+	local plan = state.plan
+	return {
 		hand = state.hand,
 		kind = state.kind,
-		source = source or "auto",
-		pickIdx = idx,
-		pickName = PlainText(card._name or card.name or "?"),
 		reason = DecisionText(plan),
 		good = plan and plan.good and true or false,
 		ruleHit = plan and plan.ruleHit and true or false,
@@ -6432,31 +6849,188 @@ function P.RecordDebugHand(i, source)
 		blockedIdx = plan and plan.blockedIdx or nil,
 		blockedWorn = plan and plan.blockedWorn or nil,
 		banishIdx = plan and plan.banishIdx or nil,
+		ctx = {
+			rr = tonumber(state.rr),
+			bn = tonumber(state.bn),
+			runRRBase = tonumber(state.runRRBase),
+			handRR = tonumber(state.handRR),
+			gold = tonumber(AZS_RUN and AZS_RUN.gold) or tonumber(state.gold),
+			rerollCost = tonumber(AZS_CARDS and AZS_CARDS.rc),
+			skipReward = tonumber(state.skipReward),
+			skipGold = tonumber(state.skipGold),
+			goldRerolls = tonumber(state.goldRerolls),
+			rerollChain = tonumber(state.rerollChain),
+			lastAction = state.lastAction or nil,
+		},
+		level = (type(AZS_RUN) == "table" and tonumber(AZS_RUN.level)) or nil,
+		timeInRun = (type(AZS_RUN) == "table" and (tonumber(AZS_RUN.time) or tonumber(AZS_RUN.t))) or nil,
 		rulesSig = P.RulesSignature(active),
 		activeSig = tostring(RSN.sig or ""),
-		dbSig = P.RulesSignature(db.rules or {}),
+		dbSig = P.RulesSignature((cfg and cfg.rules) or {}),
 		rules = ruleList,
 		ruleSnap = CopyRules(active),
 		cards = cards,
 	}
-	local bytes = EstimateBytes(rec)
+end
+
+-- 按 1GB 软上限写入当前局的一类记录（hands/deals/events）。
+local function AppendDebugRecord(run, rec, key)
+	local list = (type(run) == "table" and type(run[key]) == "table") and run[key] or nil
+	if not list then return false end
+	local bytes = EstimateBytes(rec, 0)
 	if (tonumber(run.bytes) or 0) + bytes > DEBUG_MAX_BYTES then
 		run.truncated = true
 		run.truncatedAt = (type(time) == "function") and time() or nil
 		run.truncatedBytes = tonumber(run.bytes) or 0
 		P.Log("调试记录已达 1GB 软上限，停止写入（%s）", tostring(run.id))
-		return
+		return false
 	end
 	run.bytes = (tonumber(run.bytes) or 0) + bytes
-	run.hands[#run.hands + 1] = rec
+	list[#list + 1] = rec
+	return true
+end
+
+-- 记录一局中的关键事件（规则生效/调试开启等），带完整规则快照，便于按时间线还原。
+function P.NoteDebugEvent(kind, detail)
+	if not P.DebugOn() then return end
+	local db = BDPickerDebugDB
+	if type(db) ~= "table" or type(db.debugRuns) ~= "table" or not state.debugRunId then return end
+	local run = db.debugRuns[state.debugRunId]
+	if not run or run.truncated then return end
+	local cfg = BDPickerDB
+	local active = P.ActiveRules() or {}
+	local ruleList = {}
+	for j, r in ipairs(active) do
+		local line = RuleDesc(r, j)
+		if line ~= "" then ruleList[#ruleList + 1] = line end
+	end
+	local rec = {
+		at = (type(time) == "function") and time() or nil,
+		hand = tonumber(state.hand) or 0,
+		kind = tostring(kind or "event"),
+		detail = tostring(detail or ""),
+		level = (type(AZS_RUN) == "table" and tonumber(AZS_RUN.level)) or nil,
+		rulesSig = P.RulesSignature((cfg and cfg.rules) or {}),
+		activeSig = tostring(RSN.sig or ""),
+		rules = ruleList,
+		ruleSnap = CopyRules(active),
+	}
+	AppendDebugRecord(run, rec, "events")
+end
+
+-- 每手牌真正被选中时写一条记录到当前局；不限手数，只按 1GB 字节软上限停止写入。
+function P.RecordDebugHand(i, source)
+	if not P.DebugOn() then return end
+	local db = BDPickerDebugDB
+	if type(db) ~= "table" then return end
+	if state.recordedHand == state.hand then
+		P.Dbg("调试记录跳过：本手已记过（hand=%s）", tostring(state.hand))
+		return
+	end
+	local idx = tonumber(i) or 0
+	local card = state.cards and state.cards[idx]
+	if not card then
+		P.Dbg("调试记录跳过：手牌快照里没有 #%d（共 %d 张）", idx, #(state.cards or {}))
+		return
+	end
+	local run = (type(db.debugRuns) == "table" and state.debugRunId)
+		and db.debugRuns[state.debugRunId] or nil
+	if not run then run = P.NewDebugRun() end
+	if not run or run.truncated then return end
+
+	-- 选卡也进动作时间线，保证 actions 能完整串起「刷新→跳过→选卡」的顺序。
+	P.NoteDebugAction("pick", string.format("选卡 #%d %s（%s）", idx,
+		tostring(card._name or card.name or "?"), tostring(source or "auto")))
+	local base = CollectDebugHand()
+	local rec = {
+		at = (type(time) == "function") and time() or nil,
+		hand = base.hand,
+		kind = base.kind,
+		source = source or "auto",
+		pickIdx = idx,
+		pickName = PlainText(card._name or card.name or "?"),
+		reason = base.reason,
+		good = base.good,
+		ruleHit = base.ruleHit,
+		fallback = base.fallback,
+		lastRule = base.lastRule,
+		rulePrio = base.rulePrio,
+		lastPrio = base.lastPrio,
+		wornAmulet = base.wornAmulet,
+		blockedIdx = base.blockedIdx,
+		blockedWorn = base.blockedWorn,
+		banishIdx = base.banishIdx,
+		ctx = base.ctx,
+		actions = state.handActions or {},
+		level = base.level,
+		timeInRun = base.timeInRun,
+		rulesSig = base.rulesSig,
+		activeSig = base.activeSig,
+		dbSig = base.dbSig,
+		rules = base.rules,
+		ruleSnap = base.ruleSnap,
+		cards = base.cards,
+	}
+	if not AppendDebugRecord(run, rec, "hands") then return end
+	FlushDebugActions(run) -- 动作单独落一份时间线，跳过的手也能核对
+	state.recordedHand = state.hand
+	state.handActions = nil
 	P.Log("调试记录：%s 第%d手 选#%d %s", tostring(run.id), state.hand, idx, rec.pickName)
+end
+
+-- 每手牌到达时立刻写一份完整快照，不限是否选卡。
+-- 这样被跳过/放逐/连续刷新的手也能完整还原当时的牌面、规则、资源与决策。
+function P.RecordDebugDeal(source)
+	if not P.DebugOn() then return end
+	local db = BDPickerDebugDB
+	if type(db) ~= "table" then return end
+	if not state.cards or #state.cards == 0 then return end
+	if state.dealRecordedHand == state.hand then return end
+	local run = (type(db.debugRuns) == "table" and state.debugRunId)
+		and db.debugRuns[state.debugRunId] or nil
+	if not run then run = P.NewDebugRun() end
+	if not run or run.truncated then return end
+
+	local base = CollectDebugHand()
+	local rec = {
+		at = (type(time) == "function") and time() or nil,
+		hand = base.hand,
+		kind = base.kind,
+		source = source or "deal",
+		reason = base.reason,
+		good = base.good,
+		ruleHit = base.ruleHit,
+		fallback = base.fallback,
+		lastRule = base.lastRule,
+		rulePrio = base.rulePrio,
+		lastPrio = base.lastPrio,
+		wornAmulet = base.wornAmulet,
+		blockedIdx = base.blockedIdx,
+		blockedWorn = base.blockedWorn,
+		banishIdx = base.banishIdx,
+		ctx = base.ctx,
+		level = base.level,
+		timeInRun = base.timeInRun,
+		rulesSig = base.rulesSig,
+		activeSig = base.activeSig,
+		dbSig = base.dbSig,
+		rules = base.rules,
+		ruleSnap = base.ruleSnap,
+		cards = base.cards,
+	}
+	if AppendDebugRecord(run, rec, "deals") then
+		state.dealRecordedHand = state.hand
+	end
 end
 
 local function DoPick(i, source)
 	local gamePick = _G.AZS_PickCard
 	local ok = false
 	if type(gamePick) == "function" then
+		-- 标记「由插件发起」，避免下面的选卡钩子把同一次选卡重复记成手动。
+		state.pluginPicking = true
 		ok = pcall(gamePick, i)
+		state.pluginPicking = nil
 	end
 	if not ok and AZS and type(AZS.SendCommand) == "function" then
 		pcall(AZS.SendCommand, "pick " .. i)
@@ -6516,7 +7090,20 @@ function P.TryAutoPick(driver)
 		if type(_G.Reroll) == "function" then ok = pcall(_G.Reroll) end
 		if not ok then ok = SendCmd("reroll") end
 		if not ok then ok = P.ClickButton("AZSCardsReroll") end
+		if ok and (tonumber(AZS_CARDS and AZS_CARDS.rr) or 0) <= 0 then
+			state.goldRerolls = (tonumber(state.goldRerolls) or 0) + 1
+			state.goldPaidPending = true
+			P.Log("金币刷新 +1（花 %s 金币，本手累计金币刷新 %d）",
+				tostring((AZS_CARDS and AZS_CARDS.rc) or "?"), state.goldRerolls)
+			P.Dbg("金币刷新（点按钮记账）+1 累计=%d", state.goldRerolls)
+		end
+		if P.NoteDebugAction then
+			pcall(P.NoteDebugAction, "reroll",
+				string.format("自动刷新第%d次（%s，rr=%s rc=%s）", state.rerollChain or 0,
+					ok and "已发出" or "失败", tostring(AZS_CARDS and AZS_CARDS.rr), tostring(AZS_CARDS and AZS_CARDS.rc)))
+		end
 		P.Log("自动刷新（第 %d 次，%s）", state.rerollChain, ok and "已发出" or "失败")
+		if P.UpdateStatSnapshot then pcall(P.UpdateStatSnapshot) end
 		if P.UpdateStats then pcall(P.UpdateStats) end
 		local hand = P.HandNamesColored()
 		P.Print(string.format("|cffffcc00自动刷新|r 第 %d 次（%s）", state.rerollChain,
@@ -6532,10 +7119,24 @@ function P.TryAutoPick(driver)
 		if type(_G.Skip) == "function" then ok = pcall(_G.Skip) end
 		if not ok then ok = SendCmd("skip") end
 		if not ok then ok = P.ClickButton("AZSCardsSkip") end
-		if ok then state.skipPending = true end
+		if ok then
+			local sk = tonumber(state.skipReward)
+			if not sk or sk <= 0 then sk = tonumber(state.skipRewardLast) end
+			local credited = P.CreditSkip(sk, "自动跳过")
+			if not credited then
+				state.skipPending = true
+				state.skipAwaitGold = (AZS_RUN and tonumber(AZS_RUN.gold)) or true
+			end
+		end
+		if P.NoteDebugAction then
+			pcall(P.NoteDebugAction, "skip",
+				string.format("自动跳过（%s，sk=%s 累计金币=%s）", ok and "已发出" or "失败",
+					tostring(state.skipReward), tostring(state.skipGold)))
+		end
 		P.Recent(string.format("自动跳过%s", ok and "" or "（没能点动按钮）"))
 		if P.UpdateStats then pcall(P.UpdateStats) end
-		P.Log("自动跳过（%s）", ok and "已发出" or "失败")
+		P.Log("自动跳过（%s）sk=%s 累计=%s", ok and "已发出" or "失败",
+			tostring(state.skipReward), tostring(state.skipGold))
 		local hand = P.HandNamesColored()
 		P.Print(string.format("|cffff5555自动跳过|r（%s）", hand or "这手牌没有优先项"))
 		return
@@ -6555,6 +7156,10 @@ function P.TryAutoPick(driver)
 		if type(_G.Banish) == "function" then ok = pcall(_G.Banish, w.idx) end
 		if not ok then ok = SendCmd("banish " .. tostring(w.idx)) end
 		P.Log("自动放逐 #%d %s（%s）", w.idx, tostring(w.name), ok and "已发出" or "失败")
+		if P.NoteDebugAction then
+			pcall(P.NoteDebugAction, "banish",
+				string.format("自动放逐 #%d %s（%s）", w.idx, tostring(w.name), ok and "已发出" or "失败"))
+		end
 		local ruleLine = P.RuleLine(card) or "|cff888888规则·无（已达上限放逐）|r"
 		P.Print(string.format("|cffff6666自动放逐|r #%d %s（已到目标上限）\n%s",
 			w.idx, P.RarityTxt(w.name, card.rarity), ruleLine))
@@ -6583,12 +7188,19 @@ function P.TryAutoPick(driver)
 	w.lastAt = now
 	w.tries = (w.tries or 0) + 1
 
+	if w.tries == 1 and P.RecordDebugHand then
+		local okR, errR = pcall(P.RecordDebugHand, w.idx, "auto")
+		if not okR then
+			P.Log("调试记录写入失败：%s", tostring(errR))
+			P.Dbg("调试记录写入失败：%s", tostring(errR))
+		elseif not (state.cards and state.cards[w.idx]) then
+			P.Dbg("调试记录跳过：选卡前手牌快照里没有 #%s", tostring(w.idx))
+		end
+	end
 	local ok
 	if w.tries == 1 then ok = DoPick(w.idx, "auto") else ok = RawPick(w.idx) end
 	P.Log("第%d次尝试 pick %d（%s）", w.tries, w.idx, ok and "已发出" or "失败")
 	if w.tries == 1 then
-		-- 即使 AZS_PickCard 因护符替换确认框而没有真正发出 pick，也要留下这一手的决策记录。
-		if P.RecordDebugHand then pcall(P.RecordDebugHand, w.idx, "auto") end
 		P.Accumulate(card)
 		P.lastTryReason = string.format("第1次尝试选 #%d %s（%s）", w.idx, tostring(w.name), ok and "已发出" or "失败")
 
@@ -6791,6 +7403,8 @@ function P.Help()
 	Print("|cffffffff/bdp min 50|r    低于该分不自动选")
 	Print("|cffffffff/bdp cap 奉献 等级 10|r  设目标（等级/伤害/范围/冷却/吸收/暴击几率/暴击伤害/持续时间）")
 	Print("|cffffffff/bdp pick|r      手动对本手牌执行一次自动选（测试用）")
+	Print("|cffffffff/bdp debug on|off|r   手牌排错记录开关（默认关）")
+	Print("|cffffffff/bdp debug clear|r    清空已记录的手牌日志")
 	Print("|cffffffff/bdp diag|r      诊断：四条驱动是否在跑、日志")
 	Print("|cffffffff/bdp pool|r      查看已学到的「技能→词条」表")
 	Print("|cffffffff/bdp scale 0.85|r 设置窗口缩放（0 = 自动）")
@@ -6904,6 +7518,7 @@ local key
 	elseif cmd == "pick" then
 		local best = BestIndex()
 		if not best then Print("当前没有卡片") return end
+		if P.RecordDebugHand then pcall(P.RecordDebugHand, best, "manual") end
 		local ok = DoPick(best, "manual")
 		Print(string.format("手动选 #%d %s（%s）", best, (state.cards[best] or {})._name or "?",
 			ok and "已发出" or "失败"))
@@ -6921,6 +7536,29 @@ local key
 		end
 		else
 			Print("设置界面未加载")
+		end
+	elseif cmd == "debug" or cmd == "调试" then
+		local a = string.lower((string.match(rest, "^(%S*)") or ""))
+		if a == "on" or a == "开" then
+			P.EnsureDebugDB()
+			BDPickerDebugDB.debug = true
+			if P.NewDebugRun then pcall(P.NewDebugRun) end
+			Print("|cffff3333调试记录：已开启|r（写入 BDPickerDebugDB，从本手牌起记录，用 /bdp debug off 关闭）")
+		elseif a == "off" or a == "关" then
+			P.EnsureDebugDB()
+			BDPickerDebugDB.debug = false
+			state.debugRunId = nil
+			state.recordedHand = nil
+			state.dealRecordedHand = nil
+			state.handActions = nil
+			Print("|cffff3333调试记录：已关闭|r（不再写新手牌记录，已有记录保留）")
+		elseif a == "clear" or a == "清空" or a == "清理" then
+			local n = P.DebugClear()
+			Print(string.format("|cffff3333调试记录：已清空|r（删除 %d 局手牌记录）", n))
+		else
+			local n, bytes = P.DebugCount()
+			Print(string.format("|cffff3333调试记录：%s|r（已有 %d 局 · %.1f KB）· 用法 /bdp debug on|off|clear",
+				P.DebugOn() and "开" or "关", n, bytes / 1024))
 		end
 	elseif cmd == "diag" then
 		HookCardsFrame()
@@ -7157,6 +7795,85 @@ loader:SetScript("OnEvent", function(self, event, name)
 	BuildUI()
 	if P.BuildSettings then P.BuildSettings() end
 	P.RefreshPanel()
+	P.Dbg("BDPicker v%s 已加载：Skip=%s Reroll=%s PickCard=%s", tostring(P.VERSION),
+		tostring(type(_G.Skip)), tostring(type(_G.Reroll)), tostring(type(_G.AZS_PickCard)))
+	if not P._skipHooked and type(_G.Skip) == "function" then
+		P._skipHooked = true
+		local origSkip = _G.Skip
+		_G.Skip = function(...)
+			local kind = AZS_CARDS and AZS_CARDS.kind
+			local canAct = (kind == "spell" or kind == "jewel")
+			P.Dbg("Skip 入口 kind=%s 可记=%s sk=%s gold=%s", tostring(kind), tostring(canAct),
+				tostring(AZS_CARDS and AZS_CARDS.sk), tostring(AZS_RUN and AZS_RUN.gold))
+			local a, b = origSkip(...)
+			if canAct then pcall(P.OnSkipFired, "手动跳过") end
+			return a, b
+		end
+	end
+
+	if not P._rerollHooked and type(_G.Reroll) == "function" then
+		P._rerollHooked = true
+		local origReroll = _G.Reroll
+		_G.Reroll = function(...)
+			local f = AZS_CARDS or {}
+			local kind = f.kind
+			local rr = tonumber(state.rr)
+			if rr == nil then rr = tonumber(f.rr) or 0 end
+			local cost = tonumber(f.rc) or 0
+			local gold = (AZS_RUN and tonumber(AZS_RUN.gold)) or 0
+			local canAct = (kind == "spell" or kind == "jewel")
+			local canPay = (cost <= 0) or (gold >= cost)
+			P.Dbg("Reroll 入口 kind=%s rr=%s rc=%s gold=%s 可记=%s", tostring(kind), tostring(rr),
+				tostring(cost), tostring(gold), tostring(canAct and canPay))
+			local a, b = origReroll(...)
+			if canAct and canPay then pcall(P.OnRerollFired, "手动刷新") end
+			return a, b
+		end
+	end
+
+	local cardFrame = _G.AZSCardsFrame
+	if cardFrame and not cardFrame._bdpKeyHooked then
+		local origKey = cardFrame.GetScript and cardFrame:GetScript("OnKeyDown")
+		if type(origKey) == "function" then
+			cardFrame._bdpKeyHooked = true
+			cardFrame:SetScript("OnKeyDown", function(self, key)
+				local k = (type(key) == "string") and string.upper(key) or nil
+				local now = GetTime()
+				local held = (self._bdpKey == k) and (now - (self._bdpKeyAt or 0) < 0.3)
+				self._bdpKey, self._bdpKeyAt = k, now
+				if not held then
+					if k == "X" then
+						pcall(P.ArmAction, "skip")
+					elseif k == "R" then
+						pcall(P.ArmAction, "reroll")
+					end
+				end
+				return origKey(self, key)
+			end)
+			P.Dbg("按键钩子已挂到 AZSCardsFrame")
+		else
+			P.Dbg("按键钩子未挂：AZSCardsFrame 没有 OnKeyDown 脚本")
+		end
+	end
+
+	local function WrapTray(name, kind)
+		local b = _G[name]
+		if not b then
+			P.Dbg("按钮钩子未挂：全局没有 %s", tostring(name))
+			return
+		end
+		if b._bdpTapHooked then return end
+		b._bdpTapHooked = true
+		b:HookScript("OnMouseUp", function(self, button)
+			if button ~= "LeftButton" then return end
+			if self.off then return end
+			pcall(P.ArmAction, kind)
+		end)
+		P.Dbg("按钮钩子已挂：%s", tostring(name))
+	end
+	WrapTray("AZSCardsSkip", "skip")
+	WrapTray("AZSCardsReroll", "reroll")
+
 	if not P._pickHooked and type(_G.AZS_PickCard) == "function" then
 		P._pickHooked = true
 		local origPick = _G.AZS_PickCard
@@ -7168,6 +7885,11 @@ loader:SetScript("OnEvent", function(self, event, name)
 					if P.NoteSpellOwned then pcall(P.NoteSpellOwned, card) end
 				else
 					if P.NotePicked then pcall(P.NotePicked, card) end
+				end
+				-- 玩家在游戏界面直接点牌也算一次选卡动作，补全手动操作的时间线。
+				if not state.pluginPicking and P.NoteDebugAction then
+					pcall(P.NoteDebugAction, "pick", string.format("手动选卡 #%d %s", i,
+						tostring(card._name or card.name or "?")))
 				end
 			end
 			if ok then return a, b end
@@ -7219,6 +7941,7 @@ loader:SetScript("OnEvent", function(self, event, name)
 
 	AZS.On("AZSRUN", function()
 		P.Log("AZSRUN")
+		if P.NoteGoldTick then pcall(P.NoteGoldTick) end
 		pcall(P.NoteRunTick)
 		state.recent = {}
 		pcall(P.RefreshPanel)

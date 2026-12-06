@@ -3,7 +3,7 @@
 local ADDON = "BDPicker"
 local P = {}
 BDPicker = P
-P.VERSION = "2.16.83"
+P.VERSION = "2.16.84"
 
 P.RARITY_CN = { [0] = "普通", [1] = "优秀", [2] = "稀有", [3] = "史诗", [4] = "传说" }
 P.RARITY_COLOR = { [0] = "ffffffff", [1] = "ff1eff00", [2] = "ff0070dd", [3] = "ffa335ee", [4] = "ffff8000" }
@@ -6530,7 +6530,7 @@ function P.Plan(dry)
 	return plan
 end
 
-local DEBUG_MAX_BYTES = 1024 * 1024 * 1024 -- 1GB 软上限（SavedVariables 无法真正切文件）
+local DEBUG_KEEP_RUNS = 3 -- 只保留最近 3 局，新建一局时循环覆盖最旧的（SavedVariables 无法真正切文件）
 
 local function PlainText(s)
 	s = tostring(s or "")
@@ -6683,6 +6683,25 @@ function P.DebugClear()
 	return n
 end
 
+-- 只保留最近 DEBUG_KEEP_RUNS 局：按局号排序删掉最旧的，避免存档无限膨胀。
+-- 局号存在 run.seq（debugSeq 递增）里；老记录没有 seq 时退回按 id 中的编号排。
+local function PruneDebugRuns(db)
+	if type(db) ~= "table" or type(db.debugRuns) ~= "table" then return end
+	local runs, ids = db.debugRuns, {}
+	for id in pairs(runs) do ids[#ids + 1] = id end
+	local function seqOf(id)
+		local r = runs[id]
+		if type(r) == "table" and tonumber(r.seq) then return tonumber(r.seq) end
+		return tonumber(string.match(id, "run(%d+)")) or 0
+	end
+	table.sort(ids, function(a, b) return seqOf(a) < seqOf(b) end)
+	local keep = DEBUG_KEEP_RUNS
+	while #ids > keep do
+		local id = table.remove(ids, 1)
+		runs[id] = nil
+	end
+end
+
 -- WoW 插件不能写本地文件：每局一个独立记录表，等效于「一个调试文件」。
 -- 开头写职业、角色/服务器和本局使用的构筑（含全部规则）。
 function P.NewDebugRun()
@@ -6697,6 +6716,7 @@ function P.NewDebugRun()
 	local build = (type(cfg) == "table" and cfg.builds and cfg.builds[cfg.buildIdx or 1]) or {}
 	local run = {
 		id = id,
+		seq = db.debugSeq,
 		at = stamp ~= 0 and stamp or nil,
 		player = UnitName("player"),
 		realm = GetRealmName and GetRealmName() or nil,
@@ -6709,15 +6729,14 @@ function P.NewDebugRun()
 			rulesSig = P.RulesSignature((cfg and cfg.rules) or {}),
 			focus = CopySimple((cfg and cfg.focus) or {}),
 		},
-		maxBytes = DEBUG_MAX_BYTES,
 		bytes = 0,
 		hands = {},
 		deals = {},
 		events = {},
 		actions = {},
-		truncated = false,
 	}
 	db.debugRuns[id] = run
+	PruneDebugRuns(db) -- 新建一局就把超出 3 局的最旧记录淘汰掉
 	state.debugRunId = id
 	-- 手号每局从 1 重新开始，必须一起重置，否则会出现整局 hands 为空。
 	state.recordedHand = nil
@@ -6778,14 +6797,7 @@ local function FlushDebugActions(run)
 	if not run or type(state.handActions) ~= "table" or #state.handActions == 0 then return end
 	if type(run.actions) ~= "table" then run.actions = {} end
 	for _, a in ipairs(state.handActions) do
-		local bytes = EstimateBytes(a, 0)
-		if (tonumber(run.bytes) or 0) + bytes > DEBUG_MAX_BYTES then
-			run.truncated = true
-			run.truncatedAt = (type(time) == "function") and time() or nil
-			run.truncatedBytes = tonumber(run.bytes) or 0
-			break
-		end
-		run.bytes = (tonumber(run.bytes) or 0) + bytes
+		run.bytes = (tonumber(run.bytes) or 0) + EstimateBytes(a, 0)
 		run.actions[#run.actions + 1] = a
 	end
 	state.handActions = {}
@@ -6873,19 +6885,11 @@ local function CollectDebugHand()
 	}
 end
 
--- 按 1GB 软上限写入当前局的一类记录（hands/deals/events）。
+-- 写入当前局的一类记录（hands/deals/events）。局数由 PruneDebugRuns 控制在最近 3 局。
 local function AppendDebugRecord(run, rec, key)
 	local list = (type(run) == "table" and type(run[key]) == "table") and run[key] or nil
 	if not list then return false end
-	local bytes = EstimateBytes(rec, 0)
-	if (tonumber(run.bytes) or 0) + bytes > DEBUG_MAX_BYTES then
-		run.truncated = true
-		run.truncatedAt = (type(time) == "function") and time() or nil
-		run.truncatedBytes = tonumber(run.bytes) or 0
-		P.Log("调试记录已达 1GB 软上限，停止写入（%s）", tostring(run.id))
-		return false
-	end
-	run.bytes = (tonumber(run.bytes) or 0) + bytes
+	run.bytes = (tonumber(run.bytes) or 0) + EstimateBytes(rec, 0)
 	list[#list + 1] = rec
 	return true
 end
@@ -6896,7 +6900,7 @@ function P.NoteDebugEvent(kind, detail)
 	local db = BDPickerDebugDB
 	if type(db) ~= "table" or type(db.debugRuns) ~= "table" or not state.debugRunId then return end
 	local run = db.debugRuns[state.debugRunId]
-	if not run or run.truncated then return end
+	if not run then return end
 	local cfg = BDPickerDB
 	local active = P.ActiveRules() or {}
 	local ruleList = {}
@@ -6918,7 +6922,7 @@ function P.NoteDebugEvent(kind, detail)
 	AppendDebugRecord(run, rec, "events")
 end
 
--- 每手牌真正被选中时写一条记录到当前局；不限手数，只按 1GB 字节软上限停止写入。
+-- 每手牌真正被选中时写一条记录到当前局；不限手数，局数由 PruneDebugRuns 控制在最近 3 局。
 function P.RecordDebugHand(i, source)
 	if not P.DebugOn() then return end
 	local db = BDPickerDebugDB
@@ -6936,7 +6940,7 @@ function P.RecordDebugHand(i, source)
 	local run = (type(db.debugRuns) == "table" and state.debugRunId)
 		and db.debugRuns[state.debugRunId] or nil
 	if not run then run = P.NewDebugRun() end
-	if not run or run.truncated then return end
+	if not run then return end
 
 	-- 选卡也进动作时间线，保证 actions 能完整串起「刷新→跳过→选卡」的顺序。
 	P.NoteDebugAction("pick", string.format("选卡 #%d %s（%s）", idx,
@@ -6989,7 +6993,7 @@ function P.RecordDebugDeal(source)
 	local run = (type(db.debugRuns) == "table" and state.debugRunId)
 		and db.debugRuns[state.debugRunId] or nil
 	if not run then run = P.NewDebugRun() end
-	if not run or run.truncated then return end
+	if not run then return end
 
 	local base = CollectDebugHand()
 	local rec = {

@@ -7,7 +7,7 @@ BDPicker 读取游戏自己下发的 `AZSCARDS` 报文，按你自己设的优�
 
 > 非官方插件，与游戏开发方无关。使用风险自负。
 
-当前版本 **v2.16.83**。安装包见 [Releases](https://github.com/leonlincc/BDPicker/releases)。
+当前版本 **v2.16.84**。安装包见 [Releases](https://github.com/leonlincc/BDPicker/releases)。
 
 ## 功能
 
@@ -67,9 +67,9 @@ BDPicker 读取游戏自己下发的 `AZSCARDS` 报文，按你自己设的优�
 
 ### 排查用的选卡记录
 
-WoW 插件不能写本地文件，记录保存在独立存档 `SavedVariables` 的 `BDPickerDebugDB.debugRuns` 中
-（真实配置仍在 `BDPickerDB`，两者已彻底分开）：**每局一个独立条目**（`run0001-<时间戳>` 等），
-相当于一个按局分开的调试文件。
+WoW 插件不能写本地文件，记录保存在 `SavedVariables` 的 `BDPickerDebugDB.debugRuns` 中，
+配置则保存在同一存档文件的 `BDPickerDB`（两个全局互相独立，但本客户端按插件文件夹名
+合并写在 `BDPicker.lua` 里）：**每局一个独立条目**（`run0001-<时间戳>` 等），相当于一个按局分开的调试文件。
 
 每局条目包含：
 
@@ -79,10 +79,10 @@ WoW 插件不能写本地文件，记录保存在独立存档 `SavedVariables` �
 - `hands` 选卡记录：真正选中的那一手，字段口径与 `deals` 一致，额外带 `pickIdx` / `pickName` / `source`。
 - `actions` 动作时间线：刷新、跳过、放逐、**选卡**（含玩家手动点牌）按发生顺序记录，并附资源与关卡上下文。
 
-不限制手数；单局有 1GB 字节软上限（`maxBytes` / `bytes` / `truncated`），达到后停止写入。
-用 `/bdp debug on` 开启、`/bdp debug off` 关闭（默认关闭），`/bdp debug clear` 清空。
-需要排查时，把 `WTF\\Account\\<账号>\\SavedVariables\\BDPickerDebugDB.lua` 提供给助手即可，
-无需发送含真实构筑的 `BDPickerDB.lua`。
+**只保留最近 3 局**：新建一局时自动淘汰最旧的一局，循环覆盖，不再有 1GB 字节上限；
+单局内不限手数。用 `/bdp debug on` 开启、`/bdp debug off` 关闭（默认关闭），`/bdp debug clear` 清空。
+需要排查时，把 `WTF\\Account\\<账号>\\SavedVariables\\BDPicker.lua` 提供给助手，
+并说明要取其中的 `BDPickerDebugDB` 段（同文件里的 `BDPickerDB` 是真实配置，如不便提供可自行删去该段）。
 
 ## 语言
 
@@ -111,7 +111,7 @@ auto-pick, auto-reroll, auto-skip and auto-banish for you.
 
 > Unofficial fan-made addon. Not affiliated with the game's developer. Use at your own risk.
 
-Current version **v2.16.83**. Installer: [Releases](https://github.com/leonlincc/BDPicker/releases).
+Current version **v2.16.84**. Installer: [Releases](https://github.com/leonlincc/BDPicker/releases).
 
 ## Features
 
@@ -165,8 +165,9 @@ rerolls already spent. `Skip gold(N)` is gold earned by skipping, not gold spent
 
 ### Pick-debug records
 
-Add-ons cannot write local files in WoW, so records live in a dedicated save, `SavedVariables`
-`BDPickerDebugDB.debugRuns` (real config stays in `BDPickerDB`), with **one entry per run**
+Add-ons cannot write local files in WoW, so records live in `SavedVariables` under
+`BDPickerDebugDB.debugRuns`, while config lives in `BDPickerDB` of the same file — this client names
+the save after the addon folder, so both globals are written into `BDPicker.lua`. **One entry per run**
 (`run0001-<timestamp>`, ...) — effectively one debug file per run. Each entry contains:
 
 - Header: `class`, character/realm, addon `version`, and `bd` (build name, **all rules**, focus, rule signature).
@@ -175,12 +176,24 @@ Add-ons cannot write local files in WoW, so records live in a dedicated save, `S
 - `hands` pick records: the hand actually picked, same card fields as `deals`, plus `pickIdx` / `pickName` / `source`.
 - `actions` timeline: rerolls, skips, banishes and **picks** (including manual clicks) in order, with resource and level context.
 
-No hand limit. A soft 1GB byte cap per run (`maxBytes` / `bytes` / `truncated`) stops further writes.
+No hand limit. **Only the latest 3 runs are kept**: starting a new run discards the oldest one,
+cycling over — the old 1GB byte cap is gone.
 Use `/bdp debug on` to enable and `/bdp debug off` to disable (off by default); `/bdp debug clear` wipes logs.
-When debugging, provide `WTF\Account\<account>\SavedVariables\BDPickerDebugDB.lua` to the assistant —
-no need to send `BDPickerDB.lua` with your real builds.
+When debugging, provide `WTF\Account\<account>\SavedVariables\BDPicker.lua` to the assistant and ask
+them to read its `BDPickerDebugDB` section (`BDPickerDB` in the same file holds your real builds;
+you may remove that section before sending).
 
 ## 更新记录 / Changelog
+
+### v2.16.84（2026-12-06）
+
+- **调试日志改为最近 3 局循环覆盖**：新建一局时自动淘汰最旧的一局，只保留最近 3 局（`debugRuns` 带 `seq` 局号），取代原来的 1GB 字节软上限；不再出现 `truncated` 截断。
+- **修正排查说明**：本客户端的 SavedVariables 按插件文件夹命名，`BDPickerDB`（配置）与 `BDPickerDebugDB`（日志）两个全局都写在 `SavedVariables\BDPicker.lua`；排查时提供该文件并取 `BDPickerDebugDB` 段，不再误指 `BDPickerDebugDB.lua`。
+
+### v2.16.84 (English)
+
+- **Debug logs keep the latest 3 runs**: starting a new run discards the oldest one (`debugRuns` now carries a `seq`), replacing the old 1GB byte cap; no more `truncated` cutoff.
+- **Corrected troubleshooting docs**: this client names the save after the addon folder, so both `BDPickerDB` (config) and `BDPickerDebugDB` (logs) live in `SavedVariables\BDPicker.lua`. Provide that file and read its `BDPickerDebugDB` section; `BDPickerDebugDB.lua` does not exist.
 
 ### v2.16.83（2026-12-06）
 
